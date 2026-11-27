@@ -1615,6 +1615,7 @@ dependencies = [
  "crc32fast",
  "derivative",
  "hex",
+ "junoclaw-mayo-verify",
  "rand_core 0.6.4",
  "schemars",
  "serde",
