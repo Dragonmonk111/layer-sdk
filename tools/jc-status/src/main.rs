@@ -625,8 +625,14 @@ async fn wasm_smart(
             Json(serde_json::json!({"error": msg})),
         )
     };
-    if !contract.starts_with("juno1") || contract.len() < 40 || contract.len() > 70 {
-        return Err(bad("contract must be a juno1 bech32 address"));
+    // Accept canonical jclaw1 + legacy juno1/junoclaw1 spellings —
+    // consumer configs still carry juno1 contract addrs during the
+    // cutover (ops/claw-relay, dao-ui, ops/buzz scripts).
+    let ok_prefix = ["jclaw1", "juno1", "junoclaw1"]
+        .iter()
+        .any(|p| contract.starts_with(p));
+    if !ok_prefix || contract.len() < 40 || contract.len() > 70 {
+        return Err(bad("contract must be a jclaw1/juno1 bech32 address"));
     }
     let raw = params
         .get("query")

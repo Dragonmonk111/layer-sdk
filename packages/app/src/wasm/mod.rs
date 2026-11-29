@@ -1,3 +1,4 @@
+pub(crate) mod bech32_migrate;
 mod error;
 mod events;
 pub(crate) mod keeper;

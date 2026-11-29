@@ -11,7 +11,9 @@ mod time;
 mod tx;
 mod utils;
 
-pub use account_id::{must_id, AccountId, AccountIdError, BECH32_PREFIX};
+pub use account_id::{
+    active_hrp, jclaw_mode, must_id, set_jclaw_mode, AccountId, AccountIdError, BECH32_PREFIX,
+};
 use cosmwasm_std::Binary;
 pub use encode::{CoinEncode, HexEncode};
 pub use gas::{GasError, GasMeter, GasResult};

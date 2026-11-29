@@ -66,7 +66,7 @@ fn chain_id() -> String {
 /// Fixed account number used by the Layer chain (matches FIXED_ACCOUNT_NUMBER in layer_cosmos).
 const FIXED_ACCOUNT_NUMBER: u64 = 17;
 /// Bech32 prefix for the Layer chain.
-const BECH32_PREFIX: &str = "juno";
+const BECH32_PREFIX: &str = "jclaw";
 /// Gas limit for StoreCode (WASM upload needs generous gas).
 // Must stay under the block gas cap (DEFAULT_BLOCK_GAS = 100_000_000) or the tx is
 // rejected with ExceedsRemainingBlockGas before execution. The dominant cost is
@@ -106,6 +106,8 @@ fn print_usage() {
     eprintln!("  query       Query contract state (SmartContractState)");
     eprintln!("  contracts-by-code  List contract addresses for a code id");
     eprintln!("  code-info   Query CodeInfo for a code id");
+    eprintln!("  respell     Re-encode a bech32 address under another HRP (--address <addr> --hrp <hrp>)");
+    eprintln!("  era         Print juno|jclaw for the chain's bech32 era (--contract <addr>)");
     eprintln!();
     eprintln!("Common flags:");
     eprintln!("  --grpc <host:port>   gRPC server address (default: 127.0.0.1:9090)");
@@ -206,6 +208,7 @@ struct Args {
     count: Option<u64>,
     height: Option<u64>,
     pubkey: Option<String>,
+    hrp: Option<String>,
     dump: bool,
 }
 
@@ -237,6 +240,7 @@ fn parse_args() -> Result<Args, String> {
     let mut kind: Option<String> = None;
     let mut count: Option<u64> = None;
     let mut height: Option<u64> = None;
+    let mut hrp: Option<String> = None;
     let mut dump = false;
 
     let mut i = 1;
@@ -287,6 +291,10 @@ fn parse_args() -> Result<Args, String> {
             "--address" => {
                 i += 1;
                 address = Some(args.get(i).ok_or("--address requires a value")?.clone());
+            }
+            "--hrp" => {
+                i += 1;
+                hrp = Some(args.get(i).ok_or("--hrp requires a value")?.clone());
             }
             "--to" => {
                 i += 1;
@@ -372,6 +380,7 @@ fn parse_args() -> Result<Args, String> {
         kind,
         count,
         pubkey,
+        hrp,
         dump,
     })
 }
@@ -1302,12 +1311,21 @@ async fn cmd_block(
 // Subcommand: query (SmartContractState)
 // ---------------------------------------------------------------------------
 
-async fn cmd_query_smart(
+/// Re-encode a bech32 address under a different HRP, preserving the
+/// account bytes (checksum recomputed by the encoder). Used for the
+/// juno1 -> jclaw1 cutover: the same account, a different spelling.
+fn respell_addr(addr: &str, hrp: &str) -> Result<String, Box<dyn std::error::Error>> {
+    use std::str::FromStr;
+    let parsed = AccountId::from_str(addr)?;
+    let out = AccountId::new(hrp, &parsed.to_bytes())?;
+    Ok(out.to_string())
+}
+
+async fn query_smart_raw(
     grpc_addr: &str,
     contract: &str,
     query_msg: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("[debug] query_data bytes ({}): {:?}", query_msg.len(), query_msg);
+) -> Result<String, Box<dyn std::error::Error>> {
     let req = QuerySmartContractStateRequest {
         address: contract.to_string(),
         query_data: query_msg.as_bytes().to_vec(),
@@ -1327,9 +1345,43 @@ async fn cmd_query_smart(
     let response = grpc_client.unary(Request::new(req), path, codec).await?;
 
     let result = response.into_inner();
-    let data_str = String::from_utf8_lossy(&result.data);
-    println!("SmartContractState result: {}", data_str);
+    Ok(String::from_utf8_lossy(&result.data).to_string())
+}
 
+async fn cmd_query_smart(
+    grpc_addr: &str,
+    contract: &str,
+    query_msg: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("[debug] query_data bytes ({}): {:?}", query_msg.len(), query_msg);
+    let data_str = query_smart_raw(grpc_addr, contract, query_msg).await?;
+    println!("SmartContractState result: {}", data_str);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Subcommands: respell / era (bech32 cutover helpers, rc21)
+// ---------------------------------------------------------------------------
+
+/// `respell --address <bech32> --hrp <hrp>` — print the same account
+/// under the requested HRP. Idempotent for an already-matching prefix.
+fn cmd_respell(addr: &str, hrp: &str) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", respell_addr(addr, hrp)?);
+    Ok(())
+}
+
+/// `era --contract <addr> [--grpc host]` — print "jclaw" if the chain
+/// accepts the jclaw1 spelling of the given contract (post-cutover),
+/// "juno" otherwise. Deterministic era probe for the endorser kit:
+/// pre-cutover the app rejects a jclaw1 contract address on parse;
+/// post-cutover the smart query executes normally.
+async fn cmd_era(grpc_addr: &str, contract: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let jclaw = respell_addr(contract, "jclaw")?;
+    let msg = r#"{"list_attestations":{"status":"pending","limit":1}}"#;
+    match query_smart_raw(grpc_addr, &jclaw, msg).await {
+        Ok(data) if data.contains("attestations") => println!("jclaw"),
+        _ => println!("juno"),
+    }
     Ok(())
 }
 
@@ -1518,6 +1570,24 @@ async fn main() {
             });
             let msg = if args.msg.is_empty() { "{}".to_string() } else { args.msg };
             cmd_query_smart(&args.grpc, &contract, &msg).await
+        }
+        "respell" => {
+            let address = args.address.unwrap_or_else(|| {
+                eprintln!("Error: --address is required for respell");
+                std::process::exit(1);
+            });
+            let hrp = args.hrp.unwrap_or_else(|| {
+                eprintln!("Error: --hrp is required for respell");
+                std::process::exit(1);
+            });
+            cmd_respell(&address, &hrp)
+        }
+        "era" => {
+            let contract = args.contract.unwrap_or_else(|| {
+                eprintln!("Error: --contract is required for era");
+                std::process::exit(1);
+            });
+            cmd_era(&args.grpc, &contract).await
         }
         "contracts-by-code" => {
             let code_id = args.code_id.unwrap_or_else(|| {

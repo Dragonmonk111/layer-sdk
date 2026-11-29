@@ -282,7 +282,7 @@ mod tests {
 
         let amino_msg = AminoMsg::build(&exec_msg);
         let output = serde_json::to_string(&amino_msg).unwrap();
-        let expected = r#"{"type":"wasm/MsgExecuteContract","value":{"contract":"juno1vfkxzcmtdphkcetndahqqqqqqqqqqqqq9t7uyc","funds":[],"msg":{"age":32,"height":187,"name":"John Smith"},"sender":"juno1ve6ku6mevd5xjcmtv4hqqqqqqqqqqqqqexxx7c"}}"#;
+        let expected = r#"{"type":"wasm/MsgExecuteContract","value":{"contract":"jclaw1vfkxzcmtdphkcetndahqqqqqqqqqqqqqvv8eq5","funds":[],"msg":{"age":32,"height":187,"name":"John Smith"},"sender":"jclaw1ve6ku6mevd5xjcmtv4hqqqqqqqqqqqqqsplr65"}}"#;
         assert_eq!(output, expected);
     }
 
@@ -307,7 +307,7 @@ mod tests {
 
         let amino_msg = AminoMsg::build(&init_msg);
         let output = serde_json::to_string(&amino_msg).unwrap();
-        let expected = r#"{"type":"wasm/MsgInstantiateContract","value":{"admin":"juno1vfkxzcmtdphkcetndahqqqqqqqqqqqqq9t7uyc","code_id":"12345","funds":[{"amount":"1234","denom":"ujclaw"}],"label":"sticky","msg":{"age":18,"height":165,"name":"n00b"},"sender":"juno1ve6ku6mevd5xjcmtv4hqqqqqqqqqqqqqexxx7c"}}"#;
+        let expected = r#"{"type":"wasm/MsgInstantiateContract","value":{"admin":"jclaw1vfkxzcmtdphkcetndahqqqqqqqqqqqqqvv8eq5","code_id":"12345","funds":[{"amount":"1234","denom":"ujclaw"}],"label":"sticky","msg":{"age":18,"height":165,"name":"n00b"},"sender":"jclaw1ve6ku6mevd5xjcmtv4hqqqqqqqqqqqqqsplr65"}}"#;
         assert_eq!(output, expected);
     }
 
@@ -331,7 +331,7 @@ mod tests {
 
         let amino_msg = AminoMsg::build(&init_msg);
         let output = serde_json::to_string(&amino_msg).unwrap();
-        let expected = r#"{"type":"wasm/MsgInstantiateContract","value":{"code_id":"12345","funds":[],"label":"sticky","msg":{"age":18,"height":165,"name":"n00b"},"sender":"juno1ve6ku6mevd5xjcmtv4hqqqqqqqqqqqqqexxx7c"}}"#;
+        let expected = r#"{"type":"wasm/MsgInstantiateContract","value":{"code_id":"12345","funds":[],"label":"sticky","msg":{"age":18,"height":165,"name":"n00b"},"sender":"jclaw1ve6ku6mevd5xjcmtv4hqqqqqqqqqqqqqsplr65"}}"#;
         assert_eq!(output, expected);
     }
 }

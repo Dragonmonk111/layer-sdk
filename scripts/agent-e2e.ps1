@@ -87,7 +87,7 @@ function Get-Bal([string]$Addr) {
 
 function Get-Addr([string]$Seed) {
     $o = Invoke-Tx $Seed @('balance')
-    if ($o -match '(juno1[a-z0-9]{38,})') { return $Matches[1] }
+    if ($o -match '((?:jclaw|junoclaw|juno)1[a-z0-9]{38,})') { return $Matches[1] }
     throw "cannot derive address for seed $Seed : $o"
 }
 

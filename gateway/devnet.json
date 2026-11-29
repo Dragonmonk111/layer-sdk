@@ -9,12 +9,12 @@
     "coinDecimals": 6
   },
   "bech32Config": {
-    "bech32PrefixAccAddr": "juno",
-    "bech32PrefixAccPub": "junopub",
-    "bech32PrefixValAddr": "junovaloper",
-    "bech32PrefixValPub": "junovaloperpub",
-    "bech32PrefixConsAddr": "junovalcons",
-    "bech32PrefixConsPub": "junovalconspub"
+    "bech32PrefixAccAddr": "jclaw",
+    "bech32PrefixAccPub": "jclawpub",
+    "bech32PrefixValAddr": "jclawvaloper",
+    "bech32PrefixValPub": "jclawvaloperpub",
+    "bech32PrefixConsAddr": "jclawvalcons",
+    "bech32PrefixConsPub": "jclawvalconspub"
   },
   "bip44": {
     "coinType": 118

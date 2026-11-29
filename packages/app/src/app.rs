@@ -295,6 +295,18 @@ impl<T: PersistentStorage + 'static> App<T> {
         match (state, block) {
             (Some(state), Some(block)) => {
                 debug!(?state, "Loaded state from storage");
+                // If the bech32 cutover already executed (marker committed),
+                // this seat must render/accept jclaw immediately on boot —
+                // e.g. a state-synced joiner landing past the height.
+                {
+                    let reader = self.storage.reader();
+                    let app_store = prefixed_read(&reader, NAMESPACE_APP);
+                    if crate::wasm::bech32_migrate::already_migrated(&app_store, &meter)
+                        .map_err(|e| AppLoadError::InvalidState(e.to_string()))?
+                    {
+                        layer_std::set_jclaw_mode(true);
+                    }
+                }
                 let data = InnerData {
                     block,
                     chain_id: state.chain_id,
@@ -310,6 +322,14 @@ impl<T: PersistentStorage + 'static> App<T> {
     /// Called once upon blockchain startup with genesis info, before anything else is called
     pub fn init(&mut self, request: InitChainRequest) -> PulsarResult<InitChainResponse> {
         let _span = debug_span!("app.init").entered();
+        // A chain born at/after the cutover height starts in jclaw mode
+        // (with the const unset (0), every fresh genesis is born jclaw —
+        // only existing state, which never re-runs init, stays legacy).
+        if request.initial_height.saturating_sub(1)
+            >= crate::wasm::bech32_migrate::BECH32_REENCODE_HEIGHT
+        {
+            layer_std::set_jclaw_mode(true);
+        }
         // Store the state
         let chain_id = request.chain_id.clone();
         let last_block = BlockInfo {
@@ -704,6 +724,14 @@ impl<T: PersistentStorage + 'static> App<T> {
         let mut events = self
             .logic
             .begin_block(&mut writer, &begin_meter, &full_block)?;
+
+        // One-shot storage rewrite for the juno1 -> jclaw1 cutover: runs
+        // inside the upgrade block's commit so every seat applies the same
+        // deterministic rewrite at the same height (marker-gated, see
+        // wasm::bech32_migrate).
+        if block.height == crate::wasm::bech32_migrate::BECH32_REENCODE_HEIGHT {
+            crate::wasm::bech32_migrate::run(&mut writer, block.height)?;
+        }
 
         // Set the block gas meter to limit total gas usage by all txs
         let meter = self.block_gas_meter();

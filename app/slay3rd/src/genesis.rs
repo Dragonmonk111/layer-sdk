@@ -73,13 +73,24 @@ pub fn resolve_genesis(config: &NodeConfig) -> Result<GenesisState, String> {
         GenesisState::parse(&data).map_err(|e| format!("invalid genesis file {path}: {e}"))?;
 
     if !config.insecure_devnet {
-        let devnet = [devnet_deployer_address(), DEVNET_GOV_ACCOUNT.to_string()];
+        // Compare decoded account keys, not strings — a genesis spelling a
+        // devnet address under the other HRP (juno1 vs jclaw1) must still
+        // be refused.
+        let deployer = devnet_deployer_address();
+        let devnet: Vec<_> = [deployer.as_str(), DEVNET_GOV_ACCOUNT]
+            .iter()
+            .filter_map(|s| layer_std::AccountId::parse_string(s).ok())
+            .collect();
         let exposed = genesis
             .bank
             .iter()
             .map(|account| account.address.as_str())
             .chain(std::iter::once(genesis.wasm.gov_account.as_str()))
-            .find(|addr| devnet.iter().any(|d| d == addr));
+            .find(|addr| {
+                layer_std::AccountId::parse_string(addr)
+                    .map(|id| devnet.contains(&id))
+                    .unwrap_or(false)
+            });
         if let Some(addr) = exposed {
             return Err(format!(
                 "genesis file {path} funds or empowers {addr}, a built-in devnet address \
@@ -125,9 +136,16 @@ mod tests {
 
     #[test]
     fn deployer_address_matches_tx_sender_derivation() {
+        // Canonical form is jclaw1 post-cutover; the underlying key is
+        // unchanged, so it must decode identically to the old juno1 form.
+        let addr = devnet_deployer_address();
+        assert!(addr.starts_with("jclaw1"));
         assert_eq!(
-            devnet_deployer_address(),
-            "juno1dz875zg8p78anpjv3f0qt4gu5a3awpjfhtw992"
+            layer_std::AccountId::parse_string(&addr).unwrap(),
+            layer_std::AccountId::parse_string(
+                "juno1dz875zg8p78anpjv3f0qt4gu5a3awpjfhtw992"
+            )
+            .unwrap()
         );
     }
 

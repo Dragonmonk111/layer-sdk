@@ -40,3 +40,5 @@ cw20-base = { workspace = true }
 k256 = { version = "0.13", default-features = false }
 tc-echo = { workspace = true}
 tc-caller = { workspace = true, features = ["library"] }
+
+bech32 = { version = "0.9.1", default-features = false }

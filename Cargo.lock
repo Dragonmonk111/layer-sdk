@@ -3281,6 +3281,7 @@ name = "layer-app"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "bech32 0.9.1",
  "bytes",
  "cosmos-sdk-proto 0.18.0",
  "cosmwasm-schema",

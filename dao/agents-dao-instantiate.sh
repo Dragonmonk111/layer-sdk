@@ -2,7 +2,10 @@
 # agents-dao-instantiate.sh — instantiate the JunoClaw Agents DAO (tokenless cw4).
 #
 # Usage: ./agents-dao-instantiate.sh <addr1> <addr2> [<addr3> ...]
-#   Each arg is a member juno1... address. All members get weight 1.
+#   Each arg is a member address. All members get weight 1.
+#   POST-CUTOVER: pass jclaw1... addresses — member strings are stored
+#   verbatim in the cw4 group; juno1 members would never match
+#   jclaw1 senders and the DAO would be born bricked.
 #   Requires: bls-relayer (built), python3, network access to gRPC.
 #
 # Code IDs on junoclaw-g1 (verified by on-chain outcome 2026-10-20 —
@@ -34,9 +37,23 @@ QUORUM=${QUORUM:-0.60}                             # 60% turnout floor
 # threshold = majority of votes cast — hardcoded below.
 
 if [ $# -lt 2 ]; then
-  echo "usage: $0 <juno1-addr> <juno1-addr> [...]" >&2
+  echo "usage: $0 <jclaw1-addr> <jclaw1-addr> [...]" >&2
   exit 1
 fi
+
+# Post-cutover guard: cw4 member strings are stored verbatim — a juno1
+# member never matches its jclaw1 sender. Refuse legacy spellings.
+for a in "$@"; do
+  case "$a" in
+    jclaw1*) ;;
+    juno1*|junoclaw1*)
+      echo "ERROR: $a is a legacy-prefix address — re-encode as jclaw1 (same key, new HRP)" >&2
+      exit 1;;
+    *)
+      echo "ERROR: $a does not look like a jclaw1 address" >&2
+      exit 1;;
+  esac
+done
 
 # --- build msgs -------------------------------------------------------------
 PY=$(command -v python || command -v python3)  # python first: python3 may be the Windows Store stub
