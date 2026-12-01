@@ -1114,6 +1114,7 @@ mod tests {
     #[test]
     fn test_broadcast_tx_roundtrip() {
         let _guard = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        layer_std::set_jclaw_mode(true);
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1215,6 +1216,7 @@ mod tests {
     #[test]
     fn test_simulate() {
         let _guard = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        layer_std::set_jclaw_mode(true);
 
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

@@ -3016,6 +3016,7 @@ mod tests {
     #[test]
     fn test_execute_block_with_real_txs() {
         let _guard = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        layer_std::set_jclaw_mode(true);
 
         let chain_id = "junoclaw-1";
 

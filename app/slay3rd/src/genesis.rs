@@ -138,6 +138,7 @@ mod tests {
     fn deployer_address_matches_tx_sender_derivation() {
         // Canonical form is jclaw1 post-cutover; the underlying key is
         // unchanged, so it must decode identically to the old juno1 form.
+        layer_std::set_jclaw_mode(true);
         let addr = devnet_deployer_address();
         assert!(addr.starts_with("jclaw1"));
         assert_eq!(
@@ -174,6 +175,7 @@ mod tests {
 
     #[test]
     fn genesis_file_funding_the_devnet_deployer_is_refused() {
+        layer_std::set_jclaw_mode(true);
         let path = write_genesis("deployer-funded", &devnet_deployer_address(), OWNER);
         let refused = resolve_genesis(&config(&path, false));
         let allowed = resolve_genesis(&config(&path, true));
