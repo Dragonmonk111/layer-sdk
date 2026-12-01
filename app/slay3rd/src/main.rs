@@ -696,7 +696,65 @@ fn main() {
             }
         },
     };
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // rc22 managed logs: stdout stays live, and when `[log]` is configured
+    // the node additionally writes rolling files with bounded retention —
+    // operators no longer hand-redirect stdout into unbounded files.
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let mut _log_guard = None;
+    let file_layer = match &config.log {
+        None => None,
+        Some(log_cfg) => {
+            let dir = {
+                let p = std::path::PathBuf::from(&log_cfg.dir);
+                if p.is_absolute() {
+                    p
+                } else {
+                    std::path::PathBuf::from(&config.data_dir).join(p)
+                }
+            };
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| {
+                eprintln!("slay3rd: cannot create log dir '{}': {e}", dir.display());
+                std::process::exit(1);
+            });
+            let rotation = match log_cfg.rotation.to_ascii_lowercase().as_str() {
+                "daily" => tracing_appender::rolling::Rotation::DAILY,
+                "hourly" => tracing_appender::rolling::Rotation::HOURLY,
+                "never" => tracing_appender::rolling::Rotation::NEVER,
+                other => {
+                    eprintln!("slay3rd: unknown log rotation '{other}'; using daily");
+                    tracing_appender::rolling::Rotation::DAILY
+                }
+            };
+            let appender = tracing_appender::rolling::Builder::new()
+                .rotation(rotation)
+                .max_log_files(log_cfg.max_files)
+                .filename_prefix("slay3rd.log")
+                .build(&dir)
+                .unwrap_or_else(|e| {
+                    eprintln!("slay3rd: cannot open log files in '{}': {e}", dir.display());
+                    std::process::exit(1);
+                });
+            let (writer, guard) = tracing_appender::non_blocking(appender);
+            _log_guard = Some(guard);
+            eprintln!(
+                "slay3rd: managed logs at '{}' (rotation={}, max_files={})",
+                dir.display(),
+                log_cfg.rotation,
+                log_cfg.max_files
+            );
+            Some(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(writer),
+            )
+        }
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stdout))
+        .with(file_layer)
+        .init();
 
     info!(
         chain_id = %config.chain_id,

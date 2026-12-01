@@ -98,6 +98,13 @@ pub struct NodeConfig {
     #[serde(default)]
     pub state_sync: Option<StateSyncConfig>,
 
+    /// Managed log files (rc22). Unset = stdout only, the historical
+    /// behavior — operators redirect stdout into unbounded files by hand
+    /// (the 3 GB/hr log flood Fern had to hand-kill). When set, the node
+    /// owns rotation and retention itself; stdout stays live alongside.
+    #[serde(default)]
+    pub log: Option<LogConfig>,
+
     /// Hybrid consensus certificates (docs/PQ_PROTOCOL_AUTH.md Phase 2a).
     /// When true, consensus votes carry BLS + MAYO2 signatures and
     /// certificates require both halves. ALL validators must share this
@@ -205,6 +212,37 @@ fn default_backfill_enabled() -> bool {
     true
 }
 
+/// Managed log-file parameters (rc22). Example:
+///
+/// ```toml
+/// [log]
+/// dir = "logs"          # relative paths resolve under data_dir
+/// rotation = "daily"    # daily | hourly | never (default daily)
+/// max_files = 7         # rotated files retained (default 7)
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogConfig {
+    /// Directory for managed log files. Relative paths resolve under
+    /// `data_dir`. Files are named `slay3rd.log.<date>` by the rolling
+    /// appender.
+    pub dir: String,
+    /// Rotation cadence: "daily" (default), "hourly", or "never".
+    #[serde(default = "default_log_rotation")]
+    pub rotation: String,
+    /// Number of rotated files to retain; older files are deleted by the
+    /// appender. Default 7 — a week of daily logs.
+    #[serde(default = "default_log_max_files")]
+    pub max_files: usize,
+}
+
+fn default_log_rotation() -> String {
+    "daily".to_string()
+}
+
+fn default_log_max_files() -> usize {
+    7
+}
+
 /// State-sync bootstrap parameters (docs/STATE_SYNC.md §4).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StateSyncConfig {
@@ -304,6 +342,7 @@ impl Default for NodeConfig {
             certification_timeout_ms: 5_000,
             min_gas_price: default_min_gas_price(),
             state_sync: None,
+            log: None,
             hybrid_consensus: false,
             fault_inject: None,
             insecure_devnet: false,
@@ -433,6 +472,7 @@ mod tests {
             certification_timeout_ms: 2_000,
             min_gas_price: default_min_gas_price(),
             state_sync: None,
+            log: None,
             hybrid_consensus: false,
             fault_inject: None,
             insecure_devnet: false,
