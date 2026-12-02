@@ -10,8 +10,9 @@ pub(crate) mod testing;
 mod wasm;
 
 pub use app::{
-    decode_snapshot_chunk, verify_snapshot_root, App, AppLoadError, MinGasPrice, SnapshotChunk,
-    SnapshotExport, SNAPSHOT_CHUNK_TARGET, SNAPSHOT_FORMAT_V1,
+    decode_snapshot_chunk, decode_snapshot_chunk_wire, verify_snapshot_root, App, AppLoadError,
+    MinGasPrice, SnapshotChunk,
+    SnapshotExport, SNAPSHOT_CHUNK_TARGET, SNAPSHOT_FORMAT_V1, SNAPSHOT_FORMAT_V2,
 };
 pub use error::{PulsarError, PulsarResult};
 pub use sm::{AppConfig, StateMachine};

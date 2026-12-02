@@ -69,6 +69,7 @@ tonic-web = "0.12.3"
 http = "1"
 tower-http = { version = "0.5", features = ["cors"] }
 anyhow = { version = "1", default-features = false }
+zstd         = "0.13"
 
 layer-app = { path = "./packages/app" }
 layer-cosmos = { path = "./packages/cosmos" }

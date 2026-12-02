@@ -78,6 +78,8 @@ use slay3rd::{
     mempool::Mempool,
     node::{FetchRequest, LayerNode},
     relay::LayerRelay,
+    log_archive::spawn_log_archive_task,
+    storage_census::spawn_census_task,
 };
 
 use layer_app::{App, AppConfig, StateMachine};
@@ -524,6 +526,14 @@ struct LayerReporter<S> {
     /// rc4: feeds every finalized digest to the LayerNode's certified-digest
     /// queue for exact-digest fetching in backfill_tick.
     certified_digest_tx: tokio::sync::mpsc::UnboundedSender<[u8; 32]>,
+    /// Consensus participant keys in SORTED binary order (the ordering the
+    /// RoundRobin elector indexes into), hex-encoded. Lets nullification
+    /// logs name the leader whose slot was skipped — per-seat proposal
+    /// observability, not just finalization tracking (RC22).
+    leader_keys: Arc<Vec<String>>,
+    /// ed25519 hex (lowercased) -> validator roster index, same mapping the
+    /// mesh/blocker logs use, so operators read one consistent seat numbering.
+    seat_of: Arc<std::collections::HashMap<String, usize>>,
     /// Certificate type flows through `Activity<S, _>`; PhantomData keeps the
     /// reporter generic over the consensus scheme (BLS-only or hybrid).
     _scheme: PhantomData<S>,
@@ -624,10 +634,31 @@ where
                 );
             }
             Activity::Nullification(nullification) => {
-                tracing::debug!(
-                    round = ?nullification.round,
-                    "View nullified (skipped)"
-                );
+                // A nullified view almost always means the leader never
+                // proposed (or proposed too late). RoundRobin leadership is
+                // view % participant_count over the SORTED participant set —
+                // name the seat so a silently-dead proposer shows up in every
+                // operator's log instead of being pieced together from stall
+                // forensics (the seat-2 incident, 2026-12-02).
+                let view_num = nullification.round.view().get();
+                let n = self.leader_keys.len() as u64;
+                if n > 0 {
+                    let idx = (view_num % n) as usize;
+                    let key = &self.leader_keys[idx];
+                    let prefix: String = key.chars().take(8).collect();
+                    let seat = self.seat_of.get(key).map(|i| *i as i64).unwrap_or(-1);
+                    tracing::warn!(
+                        view = view_num,
+                        leader_key = %prefix,
+                        seat_index = seat,
+                        "view nullified — leader seat did not propose in time"
+                    );
+                } else {
+                    tracing::warn!(
+                        view = view_num,
+                        "view nullified (skipped)"
+                    );
+                }
             }
             _ => {
                 tracing::trace!("Consensus activity received");
@@ -743,6 +774,9 @@ fn main() {
                 log_cfg.rotation,
                 log_cfg.max_files
             );
+            if log_cfg.compress_rotated {
+                spawn_log_archive_task(dir.clone());
+            }
             Some(
                 tracing_subscriber::fmt::layer()
                     .with_ansi(false)
@@ -991,7 +1025,13 @@ async fn run_node(
             .collect(),
     );
 
-    let participants = match commonware_utils::ordered::Set::try_from(participant_keys.as_slice()) {
+        // Hex-encoded participant keys in the same sorted order the elector
+    // uses — shared with the reporter for nullification seat attribution.
+    let leader_key_hexes: Arc<Vec<String>> = Arc::new(
+        participant_keys.iter().map(|k| k.to_string().to_lowercase()).collect(),
+    );
+
+let participants = match commonware_utils::ordered::Set::try_from(participant_keys.as_slice()) {
         Ok(s) => s,
         Err(e) => {
             error!(error = %e, "Failed to build participant set (keys may be unordered or duplicate)");
@@ -1795,6 +1835,10 @@ async fn run_node(
         });
     }
 
+    // RC22 storage census: per-bucket sizes + measured growth rate, logged
+    // every 15min in the same taxonomy as tools/jc-storage-forecast.py.
+    spawn_census_task(config.data_dir.clone());
+
     // Re-broadcast payloads recovered from disk (certified but not executed
     // before restart) once peers have had time to connect.
     let cascade_tx = payload_broadcast_tx.clone();
@@ -2284,6 +2328,8 @@ async fn run_node(
         let reporter = LayerReporter::<HybridScheme> {
             exec_tx,
             certified_digest_tx: certified_digest_tx.clone(),
+            leader_keys: leader_key_hexes.clone(),
+            seat_of: seat_of.clone(),
             _scheme: PhantomData,
         };
         let consensus_cfg = SimplexConfig {
@@ -2324,6 +2370,8 @@ async fn run_node(
         let reporter = LayerReporter::<BlsScheme<ed25519::PublicKey, MinSig>> {
             exec_tx,
             certified_digest_tx: certified_digest_tx.clone(),
+            leader_keys: leader_key_hexes.clone(),
+            seat_of: seat_of.clone(),
             _scheme: PhantomData,
         };
         let consensus_cfg = SimplexConfig {

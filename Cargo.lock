@@ -3314,6 +3314,7 @@ dependencies = [
  "tc-echo",
  "thiserror 1.0.64",
  "tracing",
+ "zstd",
 ]
 
 [[package]]
@@ -5201,6 +5202,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "zstd",
 ]
 
 [[package]]

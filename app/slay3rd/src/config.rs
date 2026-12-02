@@ -233,6 +233,15 @@ pub struct LogConfig {
     /// appender. Default 7 — a week of daily logs.
     #[serde(default = "default_log_max_files")]
     pub max_files: usize,
+    /// zstd-compress rotated files once they fall quiet (RC22 archive
+    /// compression). Measured ~3x on live logs; the active file is
+    /// never touched. Default true.
+    #[serde(default = "default_log_compress_rotated")]
+    pub compress_rotated: bool,
+}
+
+fn default_log_compress_rotated() -> bool {
+    true
 }
 
 fn default_log_rotation() -> String {

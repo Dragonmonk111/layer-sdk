@@ -10,11 +10,14 @@ Keeps .jc-storage-history.json in the target dir for true growth deltas.
 """
 import json, os, sys, time
 
+# Order matters: first match wins, "logs" LAST — journal segments are named
+# seg-*.log inside journals/ and must not classify as logs. Mirrored by the
+# native census in app/slay3rd/src/storage_census.rs.
 BUCKETS = [
-    ('logs', ('log', 'logs', '.log', 'guard.log')),
+    ('finality', ('finality', 'certs', 'certificates')),
     ('journals', ('journal', 'journals', 'blobs')),
     ('state', ('state', 'rocks', 'db', 'app')),
-    ('finality', ('finality', 'certs', 'certificates')),
+    ('logs', ('log', 'logs', '.log', 'guard.log')),
 ]
 HISTORY_NAME = '.jc-storage-history.json'
 

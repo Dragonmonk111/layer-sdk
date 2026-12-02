@@ -12,4 +12,6 @@ pub mod node;
 pub mod payload_store;
 pub mod relay;
 pub mod state_sync;
+pub mod log_archive;
+pub mod storage_census;
 pub mod tx_index;

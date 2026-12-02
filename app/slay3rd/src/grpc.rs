@@ -25,7 +25,7 @@ use tonic::{Request, Response, Status};
 
 use layer_app::App;
 use layer_app::SyncProvider;
-use layer_app::{SnapshotExport, SNAPSHOT_FORMAT_V1};
+use layer_app::{SnapshotExport, SNAPSHOT_FORMAT_V2};
 use layer_cosmos::{encode_cosmos_response, parse_cosmos_query, parse_cosmos_tx};
 use layer_storage::PersistentStorage;
 
@@ -625,10 +625,10 @@ impl<T: PersistentStorage + Send + Sync + 'static> StateSyncQuery for LayerGrpcS
         request: Request<LoadSnapshotChunkRequest>,
     ) -> Result<Response<LoadSnapshotChunkResponse>, Status> {
         let req = request.into_inner();
-        if req.format != SNAPSHOT_FORMAT_V1 {
+        if req.format != SNAPSHOT_FORMAT_V2 {
             return Err(Status::invalid_argument(format!(
                 "unsupported snapshot format {} (expected {})",
-                req.format, SNAPSHOT_FORMAT_V1
+                req.format, SNAPSHOT_FORMAT_V2
             )));
         }
         let exp = self.cached_snapshot().await?;
@@ -1307,7 +1307,7 @@ mod tests {
                 .into_inner();
             assert_eq!(res.snapshots.len(), 1, "at most one offered snapshot");
             let meta = &res.snapshots[0];
-            assert_eq!(meta.format, SNAPSHOT_FORMAT_V1);
+            assert_eq!(meta.format, SNAPSHOT_FORMAT_V2);
             assert!(meta.chunks >= 1);
             assert_eq!(meta.state_root.len(), 32);
             assert!(meta.total_bytes > 0);
@@ -1318,7 +1318,7 @@ mod tests {
                 let r = svc
                     .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
                         height: meta.height,
-                        format: SNAPSHOT_FORMAT_V1,
+                        format: SNAPSHOT_FORMAT_V2,
                         chunk: i,
                     }))
                     .await
@@ -1331,7 +1331,7 @@ mod tests {
                     &r.checksum[..],
                     "chunk {i} checksum mismatch"
                 );
-                records.extend(layer_app::decode_snapshot_chunk(&r.chunk).unwrap());
+                records.extend(layer_app::decode_snapshot_chunk_wire(&r.chunk, meta.format).unwrap());
             }
             assert!(!records.is_empty(), "genesis must produce KV records");
 
@@ -1344,7 +1344,7 @@ mod tests {
             let err = svc
                 .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
                     height: meta.height + 1,
-                    format: SNAPSHOT_FORMAT_V1,
+                    format: SNAPSHOT_FORMAT_V2,
                     chunk: 0,
                 }))
                 .await
@@ -1366,7 +1366,7 @@ mod tests {
             let err = svc
                 .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
                     height: meta.height,
-                    format: SNAPSHOT_FORMAT_V1,
+                    format: SNAPSHOT_FORMAT_V2,
                     chunk: 99,
                 }))
                 .await

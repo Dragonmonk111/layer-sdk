@@ -35,7 +35,7 @@ use anyhow::{anyhow, Context, Result};
 use cosmwasm_std::Timestamp;
 use sha2::{Digest as Sha2Digest, Sha256};
 
-use layer_app::{decode_snapshot_chunk, App};
+use layer_app::{decode_snapshot_chunk_wire, App};
 use layer_storage::PersistentStorage;
 
 use layer_proto::layer::lightclient::v1::query_client::QueryClient as LightClientClient;
@@ -166,6 +166,7 @@ async fn fetch_snapshot_from(peer: &str, max_bytes: u64) -> Result<FetchedSnapsh
 
     let mut records = Vec::new();
     let mut total_bytes: u64 = 0;
+    let mut total_decompressed: u64 = 0;
     for i in 0..meta.chunks {
         let r = client
             .load_snapshot_chunk(LoadSnapshotChunkRequest {
@@ -186,10 +187,21 @@ async fn fetch_snapshot_from(peer: &str, max_bytes: u64) -> Result<FetchedSnapsh
             cksum[..] == r.checksum[..],
             "snapshot chunk {i} sha256 mismatch"
         );
-        records.extend(
-            decode_snapshot_chunk(&r.chunk)
-                .with_context(|| format!("snapshot chunk {i} decode failed"))?,
+        let decoded = decode_snapshot_chunk_wire(&r.chunk, meta.format)
+            .with_context(|| format!("snapshot chunk {i} decode failed"))?;
+        // Decompressed-size accounting: the byte cap must bound what lands
+        // in MEMORY, not just what traveled — compression shrinks honest
+        // transfers but a malicious donor's stream expands on decode.
+        let decoded_bytes: u64 = decoded
+            .iter()
+            .map(|(k, v)| (k.len() + v.len()) as u64)
+            .sum();
+        total_decompressed = total_decompressed.saturating_add(decoded_bytes);
+        anyhow::ensure!(
+            total_decompressed <= max_bytes,
+            "snapshot decompressed size exceeds max_snapshot_bytes ({max_bytes}) at chunk {i}"
         );
+        records.extend(decoded);
     }
 
     Ok(FetchedSnapshot {
