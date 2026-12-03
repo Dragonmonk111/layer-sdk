@@ -12,7 +12,7 @@ use std::{
     mem::replace,
     time::{Duration, SystemTime},
 };
-use tracing::debug;
+use tracing::{debug, info};
 
 /// Tracks the leader of a round.
 #[derive(Debug, Clone)]
@@ -262,6 +262,17 @@ impl<S: Scheme, D: Digest> Round<S, D> {
     /// Returns true if the proposal should trigger verification, false otherwise.
     pub fn set_proposal(&mut self, proposal: Proposal<D>) -> bool {
         if self.broadcast_nullify {
+            // RC22 dead-leader forensics: a proposal arriving after this
+            // seat already nullified the view is discarded here, and the
+            // timeout metric then reads LeaderTimeout (no proposal
+            // recorded). Log the discard with the parent view so a missed
+            // leader slot is attributable without a debug rebuild.
+            info!(
+                view = %proposal.round.view(),
+                parent_view = %proposal.parent,
+                payload = ?proposal.payload,
+                "proposal dropped: view already nullified by this seat"
+            );
             return false;
         }
         match self.proposal.update(&proposal, false) {
