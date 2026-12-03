@@ -994,6 +994,16 @@ impl<
                         view = proposal.view();
                         if !self.state.is_interesting(view, false) {
                             trace!(%view, "proposal is not interesting");
+                            // RC22 admission forensics: a current-or-future
+                            // proposal being discarded is diagnostic (older
+                            // proposals are routine catch-up noise).
+                            if view >= self.state.current_view() {
+                                info!(
+                                    %view,
+                                    current_view = %self.state.current_view(),
+                                    "admission outcome: not_interesting"
+                                );
+                            }
                             continue;
                         }
                         trace!(%view, "received proposal");

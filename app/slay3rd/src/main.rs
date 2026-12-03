@@ -2372,7 +2372,7 @@ let participants = match commonware_utils::ordered::Set::try_from(participant_ke
             certification_timeout: cert_timeout,
             timeout_retry,
             activity_timeout: commonware_consensus::types::ViewDelta::new(10),
-            skip_timeout: commonware_consensus::types::ViewDelta::new(5),
+            skip_timeout: commonware_consensus::types::ViewDelta::new(config.inactivity_timeout_views),
             fetch_timeout: Duration::from_secs(5),
             fetch_concurrent: 4,
         };
@@ -2414,7 +2414,7 @@ let participants = match commonware_utils::ordered::Set::try_from(participant_ke
             certification_timeout: cert_timeout,
             timeout_retry,
             activity_timeout: commonware_consensus::types::ViewDelta::new(10),
-            skip_timeout: commonware_consensus::types::ViewDelta::new(5),
+            skip_timeout: commonware_consensus::types::ViewDelta::new(config.inactivity_timeout_views),
             fetch_timeout: Duration::from_secs(5),
             fetch_concurrent: 4,
         };

@@ -84,6 +84,13 @@ pub struct NodeConfig {
     /// Time to wait for certification progress in a view before attempting to skip.
     pub certification_timeout_ms: u64,
 
+    /// Inactivity window in views before a leader is fast-nullified. Defaults
+    /// to 5 (upstream default). At ~150ms views that is ~750ms, so a longer
+    /// window is the canary variable for late-discard leader stalls; leave
+    /// unset to keep fleet behaviour unchanged.
+    #[serde(default = "default_inactivity_timeout_views")]
+    pub inactivity_timeout_views: u64,
+
     /// Validator-local minimum gas price, as `<decimal><denom>` (e.g.
     /// "0.001ujclaw"). Enforced as a mempool admission filter in `check_tx`
     /// only — NOT a consensus rule, so validators may differ safely. Prevents
@@ -206,6 +213,10 @@ pub struct FinalityBackfillConfig {
     /// before enabling writes on a live store.
     #[serde(default)]
     pub dry_run: bool,
+}
+
+fn default_inactivity_timeout_views() -> u64 {
+    5
 }
 
 fn default_backfill_enabled() -> bool {
@@ -349,6 +360,7 @@ impl Default for NodeConfig {
             mempool_max_pending: 10_000,
             leader_timeout_ms: 3_000,
             certification_timeout_ms: 5_000,
+            inactivity_timeout_views: 5,
             min_gas_price: default_min_gas_price(),
             state_sync: None,
             log: None,
@@ -479,6 +491,7 @@ mod tests {
             mempool_max_pending: 5_000,
             leader_timeout_ms: 1_000,
             certification_timeout_ms: 2_000,
+            inactivity_timeout_views: 5,
             min_gas_price: default_min_gas_price(),
             state_sync: None,
             log: None,
