@@ -264,8 +264,62 @@ impl<
         };
         self.outbound_messages.get_or_create(metric).inc();
 
+        // Capture notarize context before the vote is moved into the sender.
+        let notarize = match &vote {
+            Vote::Notarize(n) => {
+                let leader = self
+                    .state
+                    .leader_index(n.view())
+                    .is_some_and(|idx| self.state.is_me(idx));
+                Some((n.view(), n.proposal.payload, leader))
+            }
+            _ => None,
+        };
+
         // Broadcast vote
-        sender.send(Recipients::All, vote, true).await.unwrap();
+        let start = self.context.current();
+        let result = sender.send(Recipients::All, vote, true).await;
+
+        // Post-send trace: the leader's proposal rides on its notarize vote, so
+        // this is the sender-side counterpart to receiver admission logs.
+        if let Some((view, payload, leader)) = notarize {
+            let send_ms = self
+                .context
+                .current()
+                .duration_since(start)
+                .unwrap_or_default()
+                .as_millis();
+            match &result {
+                Ok(recipients) => {
+                    if leader {
+                        info!(
+                            view = %view,
+                            ?payload,
+                            send_ms,
+                            recipients = recipients.len(),
+                            reached = ?recipients,
+                            "notarize sent"
+                        );
+                    } else {
+                        debug!(
+                            view = %view,
+                            ?payload,
+                            send_ms,
+                            recipients = recipients.len(),
+                            "notarize sent"
+                        );
+                    }
+                }
+                Err(error) => warn!(
+                    view = %view,
+                    ?payload,
+                    send_ms,
+                    ?error,
+                    "notarize send failed"
+                ),
+            }
+        }
+        result.unwrap();
     }
 
     /// Send a certificate to every peer.
