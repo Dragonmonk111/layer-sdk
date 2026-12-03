@@ -35,7 +35,7 @@ use anyhow::{anyhow, Context, Result};
 use cosmwasm_std::Timestamp;
 use sha2::{Digest as Sha2Digest, Sha256};
 
-use layer_app::{decode_snapshot_chunk_wire, App};
+use layer_app::{decode_snapshot_chunk_wire, App, SNAPSHOT_FORMATS_SERVED};
 use layer_storage::PersistentStorage;
 
 use layer_proto::layer::lightclient::v1::query_client::QueryClient as LightClientClient;
@@ -135,15 +135,17 @@ async fn list_snapshots(
     unreachable!("loop returns or errors on the final attempt")
 }
 
-/// The latest usable (height > 0) offered snapshot, if any. Height-0
-/// (genesis) offers are skipped: they are unanchorable — the tip anchor
-/// at `snap.height` requires a certified block, and height 0 is never
-/// finalized (consensus starts at height 1).
+/// The latest usable (height > 0) offered snapshot in a format we can
+/// decode, if any. Height-0 (genesis) offers are skipped: they are
+/// unanchorable — the tip anchor at `snap.height` requires a certified
+/// block, and height 0 is never finalized (consensus starts at height 1).
+/// At the top height the highest supported format wins (V2 over V1);
+/// unknown future formats are ignored rather than misdecoded.
 fn latest_snapshot_meta(snaps: Vec<SnapshotMeta>, peer: &str) -> Result<SnapshotMeta> {
     snaps
         .into_iter()
-        .filter(|m| m.height > 0)
-        .max_by_key(|m| m.height)
+        .filter(|m| m.height > 0 && SNAPSHOT_FORMATS_SERVED.contains(&m.format))
+        .max_by_key(|m| (m.height, m.format))
         .ok_or_else(|| anyhow!("peer {peer} offers no usable snapshot"))
 }
 
@@ -559,6 +561,63 @@ mod tests {
 
     fn p(bytes: &[u8]) -> (String, Vec<u8>) {
         (format!("peer-{:x?}", &bytes[..1]), bytes.to_vec())
+    }
+
+    fn offer(height: u64, format: u32) -> SnapshotMeta {
+        SnapshotMeta {
+            height,
+            format,
+            chunks: 1,
+            state_root: vec![7u8; 32],
+            total_bytes: 1,
+        }
+    }
+
+    #[test]
+    fn snapshot_selection_prefers_v2_at_top_height() {
+        // RC22 donor offer order: V2 then V1, same height.
+        let m = latest_snapshot_meta(vec![offer(10, 2), offer(10, 1)], "d").unwrap();
+        assert_eq!((m.height, m.format), (10, 2));
+        let m = latest_snapshot_meta(vec![offer(10, 1), offer(10, 2)], "d").unwrap();
+        assert_eq!((m.height, m.format), (10, 2));
+    }
+
+    #[test]
+    fn snapshot_selection_height_beats_format() {
+        let m = latest_snapshot_meta(vec![offer(9, 2), offer(10, 1)], "d").unwrap();
+        assert_eq!((m.height, m.format), (10, 1));
+    }
+
+    #[test]
+    fn snapshot_selection_accepts_legacy_v1_only_donor() {
+        // RC21 donor: a single V1 offer.
+        let m = latest_snapshot_meta(vec![offer(10, 1)], "d").unwrap();
+        assert_eq!((m.height, m.format), (10, 1));
+    }
+
+    #[test]
+    fn snapshot_selection_ignores_unknown_formats_and_genesis() {
+        let m = latest_snapshot_meta(vec![offer(11, 3), offer(10, 2), offer(0, 2)], "d").unwrap();
+        assert_eq!((m.height, m.format), (10, 2));
+        assert!(latest_snapshot_meta(vec![offer(11, 3), offer(0, 1)], "d").is_err());
+    }
+
+    #[test]
+    fn rc21_selection_rule_picks_v1_from_rc22_offer_order() {
+        // The RC21 joiner's exact rule (height only, last maximum wins)
+        // applied to what an RC22 donor advertises: it must land on V1.
+        let rc21 = |snaps: Vec<SnapshotMeta>| {
+            snaps
+                .into_iter()
+                .filter(|m| m.height > 0)
+                .max_by_key(|m| m.height)
+                .unwrap()
+        };
+        let offers: Vec<SnapshotMeta> = SNAPSHOT_FORMATS_SERVED
+            .iter()
+            .map(|&f| offer(10, f))
+            .collect();
+        assert_eq!(rc21(offers).format, layer_app::SNAPSHOT_FORMAT_V1);
     }
 
     #[test]

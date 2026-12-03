@@ -259,6 +259,76 @@ fn extract_certs(line: &str) -> Vec<String> {
         .collect()
 }
 
+/// Value of a ` key=value` tracing field (space-delimited), if present.
+fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!(" {key}=");
+    let start = line.find(&pat)? + pat.len();
+    Some(line[start..].split_whitespace().next().unwrap_or(""))
+}
+
+/// Signer set from an RC22+ info line: `signers=k/n signer_bitmap=<hex>`
+/// (bit i of byte i/8 = participant i). The count must match the bitmap.
+fn extract_signer_bitmap(line: &str) -> Option<Result<(Vec<usize>, usize), String>> {
+    let bitmap_hex = field(line, "signer_bitmap")?;
+    let parse = || -> Result<(Vec<usize>, usize), String> {
+        let (k, n) = field(line, "signers")
+            .and_then(|s| s.split_once('/'))
+            .ok_or("signer_bitmap without signers=k/n")?;
+        let k: usize = k.parse().map_err(|_| "bad signer count")?;
+        let n: usize = n.parse().map_err(|_| "bad participant count")?;
+        let bitmap = hex::decode(bitmap_hex).map_err(|e| e.to_string())?;
+        if n == 0 || n > 4096 || bitmap.len() != n.div_ceil(8) {
+            return Err(format!("bitmap of {} bytes for {n} participants", bitmap.len()));
+        }
+        let signers: Vec<usize> = (0..n).filter(|i| (bitmap[i / 8] >> (i % 8)) & 1 == 1).collect();
+        if signers.len() != k {
+            return Err(format!("signers={k}/{n} but bitmap has {}", signers.len()));
+        }
+        Ok((signers, n))
+    };
+    Some(parse())
+}
+
+/// Signer sets from one log text: RC22+ info lines (`signer_bitmap=`) and
+/// pre-RC22 / debug lines (`certificate=<hex>`). Lines sharing a `cert_fp`
+/// count once, so a debug-level log carrying both lines per block is not
+/// double-counted. Returns (signer sets, participants, malformed count).
+fn tally_text(text: &str) -> (Vec<Vec<usize>>, usize, usize) {
+    let mut certs: Vec<Vec<usize>> = Vec::new();
+    let mut participants = 0usize;
+    let mut bad = 0usize;
+    let mut seen_fp = std::collections::HashSet::new();
+    for raw in text.lines() {
+        let line = strip_ansi(raw);
+        if let Some(fp) = field(&line, "cert_fp") {
+            if fp != "none" && !seen_fp.insert(fp.to_string()) {
+                continue;
+            }
+        }
+        let mut parsed: Vec<Result<(Vec<usize>, usize), String>> = extract_certs(&line)
+            .into_iter()
+            .map(|hex| {
+                hex::decode(&hex)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| cert_signers(&b))
+            })
+            .collect();
+        if parsed.is_empty() {
+            parsed.extend(extract_signer_bitmap(&line));
+        }
+        for r in parsed {
+            match r {
+                Ok((signers, nparts)) => {
+                    participants = nparts;
+                    certs.push(signers);
+                }
+                Err(_) => bad += 1,
+            }
+        }
+    }
+    (certs, participants, bad)
+}
+
 /// `verify-cert certs`: tally signer bitmaps across finalization-certificate
 /// log lines. Method credit: 79anvi's bitmap reader (G2 runsheet v5).
 /// Input: --log FILE (repeatable, or stdin). --last N keeps the newest N
@@ -313,23 +383,7 @@ fn run_certs(args: &[String]) {
 
     let mut reports: Vec<serde_json::Value> = Vec::new();
     for (name, text) in &sources {
-        let mut certs: Vec<Vec<usize>> = Vec::new();
-        let mut participants = 0usize;
-        let mut bad = 0usize;
-        for line in text.lines() {
-            for hex in extract_certs(&strip_ansi(line)) {
-                match hex::decode(&hex)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| cert_signers(&b))
-                {
-                    Ok((signers, nparts)) => {
-                        participants = nparts;
-                        certs.push(signers);
-                    }
-                    Err(_) => bad += 1,
-                }
-            }
-        }
+        let (mut certs, participants, bad) = tally_text(text);
         if let Some(n) = last_n {
             let skip = certs.len().saturating_sub(n);
             certs.drain(..skip);
@@ -747,7 +801,63 @@ fn print_usage() {
     println!("  verify-cert --cert-file /tmp/layer-testnet/latest_cert.hex --check-presence");
     println!("");
     println!("  # Signer-bitmap tally over finalization certs in a node log");
-    println!("  # (or pipe: journalctl -u junoclaw --since -3min -o cat | verify-cert certs):");
+    println!("  # (or pipe: journalctl -u junoclaw --since -3min -o cat | verify-cert certs).");
+    println!("  # Reads RC22+ info lines (signers=k/n signer_bitmap=..) and older / debug");
+    println!("  # lines (certificate=<hex>); lines sharing a cert_fp count once:");
     println!("  verify-cert certs --log /var/log/slay3rd.log --last 500");
     println!("  verify-cert certs --log seat-a.log --log seat-b.log   # cross-seat");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hybrid_cert_hex(bitmap: &[u8], participants: u64, signers: usize) -> String {
+        let mut c = vec![0x01u8];
+        c.extend_from_slice(&[0xAAu8; 48]);
+        c.extend_from_slice(&participants.to_be_bytes());
+        c.extend_from_slice(bitmap);
+        c.extend(std::iter::repeat(0x55u8).take(signers * 186));
+        hex::encode(c)
+    }
+
+    #[test]
+    fn tally_reads_rc22_info_lines() {
+        let log = "\x1b[2m2026-12-03T10:00:00Z\x1b[0m INFO slay3rd: Block finalized with BLS threshold certificate (CONS-05) height=7 cert_len=1925 cert_fp=00aa11bb22cc33dd signers=10/11 signer_bitmap=fb07\n\
+                   2026-12-03T10:00:01Z INFO slay3rd: Block finalized with BLS threshold certificate (CONS-05) height=8 cert_len=1925 cert_fp=1111111111111111 signers=11/11 signer_bitmap=ff07\n";
+        let (certs, participants, bad) = tally_text(log);
+        assert_eq!((certs.len(), participants, bad), (2, 11, 0));
+        assert!(!certs[0].contains(&2), "participant 2 missing from the first cert");
+        assert_eq!(certs[1].len(), 11);
+    }
+
+    #[test]
+    fn tally_reads_legacy_certificate_lines() {
+        let line = format!(
+            "INFO slay3rd: Block finalized height=5 cert_len=1925 certificate={}\n",
+            hybrid_cert_hex(&[0xfb, 0x07], 11, 10)
+        );
+        let (certs, participants, bad) = tally_text(&line);
+        assert_eq!((certs.len(), participants, bad), (1, 11, 0));
+        assert_eq!(certs[0].len(), 10);
+    }
+
+    #[test]
+    fn tally_counts_debug_and_info_lines_for_one_block_once() {
+        let log = format!(
+            "INFO slay3rd: Block finalized height=9 cert_fp=abcdabcdabcdabcd signers=10/11 signer_bitmap=fb07\n\
+             DEBUG slay3rd: Finalization certificate bytes height=9 cert_fp=abcdabcdabcdabcd certificate={}\n",
+            hybrid_cert_hex(&[0xfb, 0x07], 11, 10)
+        );
+        let (certs, _, bad) = tally_text(&log);
+        assert_eq!((certs.len(), bad), (1, 0));
+    }
+
+    #[test]
+    fn tally_flags_inconsistent_bitmap_lines() {
+        let log = "INFO x: cert_fp=0000000000000001 signers=9/11 signer_bitmap=fb07\n\
+                   INFO x: cert_fp=0000000000000002 signers=10/11 signer_bitmap=fb\n";
+        let (certs, _, bad) = tally_text(log);
+        assert_eq!((certs.len(), bad), (0, 2));
+    }
 }

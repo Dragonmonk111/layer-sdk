@@ -570,13 +570,35 @@ async fn run_executor<T: PersistentStorage + Send + Sync + 'static>(
             }
         };
 
+        // Evidence lives once, canonically, in the finality store (stored
+        // below). Info logs carry correlatable signals: the cert fingerprint
+        // and the signer bitmap (what `verify-cert certs` tallies). The full
+        // certificate hex is debug-only — it was ~95% of log volume and
+        // incompressible (RC22 fleet vote).
+        let cert_fp = if f.cert_bytes.is_empty() {
+            "none".to_string()
+        } else {
+            slay3rd::finality::cert_fingerprint(&f.cert_bytes)
+        };
+        let signers = slay3rd::finality::cert_signer_bitmap(&f.cert_bytes);
         tracing::info!(
             height = height,
             round = %f.round,
             payload_digest = %hex::encode(f.payload_digest),
             cert_len = f.cert_bytes.len(),
-            certificate = %hex::encode(&f.cert_bytes),
+            cert_fp = %cert_fp,
+            signers = %signers
+                .as_ref()
+                .map(|(k, n, _)| format!("{k}/{n}"))
+                .unwrap_or_else(|| "?".to_string()),
+            signer_bitmap = %signers.as_ref().map(|(_, _, b)| b.as_str()).unwrap_or("?"),
             "Block finalized with BLS threshold certificate (CONS-05)"
+        );
+        tracing::debug!(
+            height = height,
+            cert_fp = %cert_fp,
+            certificate = %hex::encode(&f.cert_bytes),
+            "Finalization certificate bytes (canonical copy: finality store)"
         );
 
         // CONS-05 + BLS light client: certificate, the exact signed Proposal

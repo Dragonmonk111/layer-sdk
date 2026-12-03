@@ -25,7 +25,7 @@ use tonic::{Request, Response, Status};
 
 use layer_app::App;
 use layer_app::SyncProvider;
-use layer_app::{SnapshotExport, SNAPSHOT_FORMAT_V2};
+use layer_app::{SnapshotExport, SNAPSHOT_FORMATS_SERVED};
 use layer_cosmos::{encode_cosmos_response, parse_cosmos_query, parse_cosmos_tx};
 use layer_storage::PersistentStorage;
 
@@ -599,25 +599,32 @@ impl<T: PersistentStorage + Send + Sync + 'static> LightClientQuery for LayerGrp
 
 #[tonic::async_trait]
 impl<T: PersistentStorage + Send + Sync + 'static> StateSyncQuery for LayerGrpcService<T> {
-    /// ListSnapshots: offers at most one snapshot — the cached export of
-    /// latest committed state, refreshed every SNAPSHOT_INTERVAL blocks.
+    /// ListSnapshots: offers the cached export of latest committed state
+    /// (refreshed every SNAPSHOT_INTERVAL blocks) once per served format —
+    /// same height, same root, same chunk count. V1 is listed last so
+    /// RC21 joiners, which take the last offer at the top height, fetch
+    /// the raw format they can decode during a mixed-version rollout.
     async fn list_snapshots(
         &self,
         _request: Request<ListSnapshotsRequest>,
     ) -> Result<Response<ListSnapshotsResponse>, Status> {
         let exp = self.cached_snapshot().await?;
         Ok(Response::new(ListSnapshotsResponse {
-            snapshots: vec![SnapshotMeta {
-                height: exp.height,
-                format: exp.format,
-                chunks: exp.chunks.len() as u32,
-                state_root: exp.state_root.to_vec(),
-                total_bytes: exp.chunks.iter().map(|c| c.data.len() as u64).sum(),
-            }],
+            snapshots: SNAPSHOT_FORMATS_SERVED
+                .iter()
+                .map(|&format| SnapshotMeta {
+                    height: exp.height,
+                    format,
+                    chunks: exp.chunks.len() as u32,
+                    state_root: exp.state_root.to_vec(),
+                    total_bytes: exp.wire_bytes(format),
+                })
+                .collect(),
         }))
     }
 
-    /// LoadSnapshotChunk: serves one chunk of the cached snapshot. The
+    /// LoadSnapshotChunk: serves one chunk of the cached snapshot in the
+    /// requested format (V2 compressed, or V1 raw for RC21 joiners). The
     /// requested height must match the offered snapshot — historical
     /// heights cannot be served (the store holds only current state).
     async fn load_snapshot_chunk(
@@ -625,10 +632,10 @@ impl<T: PersistentStorage + Send + Sync + 'static> StateSyncQuery for LayerGrpcS
         request: Request<LoadSnapshotChunkRequest>,
     ) -> Result<Response<LoadSnapshotChunkResponse>, Status> {
         let req = request.into_inner();
-        if req.format != SNAPSHOT_FORMAT_V2 {
+        if !SNAPSHOT_FORMATS_SERVED.contains(&req.format) {
             return Err(Status::invalid_argument(format!(
-                "unsupported snapshot format {} (expected {})",
-                req.format, SNAPSHOT_FORMAT_V2
+                "unsupported snapshot format {} (served: {:?})",
+                req.format, SNAPSHOT_FORMATS_SERVED
             )));
         }
         let exp = self.cached_snapshot().await?;
@@ -645,9 +652,12 @@ impl<T: PersistentStorage + Send + Sync + 'static> StateSyncQuery for LayerGrpcS
                 exp.chunks.len()
             ))
         })?;
+        let (data, checksum) = chunk
+            .to_wire(req.format)
+            .map_err(|e| Status::internal(format!("snapshot chunk {}: {e}", req.chunk)))?;
         Ok(Response::new(LoadSnapshotChunkResponse {
-            chunk: chunk.data.clone(),
-            checksum: chunk.checksum.to_vec(),
+            chunk: data,
+            checksum: checksum.to_vec(),
         }))
     }
 }
@@ -1305,46 +1315,67 @@ mod tests {
                 .await
                 .unwrap()
                 .into_inner();
-            assert_eq!(res.snapshots.len(), 1, "at most one offered snapshot");
-            let meta = &res.snapshots[0];
-            assert_eq!(meta.format, SNAPSHOT_FORMAT_V2);
-            assert!(meta.chunks >= 1);
-            assert_eq!(meta.state_root.len(), 32);
-            assert!(meta.total_bytes > 0);
+            // one export offered once per served format: V2 first, V1 last
+            assert_eq!(res.snapshots.len(), 2, "one offer per served format");
+            let v2 = &res.snapshots[0];
+            let v1 = &res.snapshots[1];
+            assert_eq!(v2.format, layer_app::SNAPSHOT_FORMAT_V2);
+            assert_eq!(v1.format, layer_app::SNAPSHOT_FORMAT_V1);
+            assert_eq!(v1.height, v2.height);
+            assert_eq!(v1.state_root, v2.state_root);
+            assert_eq!(v1.chunks, v2.chunks);
+            assert!(v2.chunks >= 1);
+            assert_eq!(v2.state_root.len(), 32);
+            assert!(v2.total_bytes > 0);
+            assert!(v1.total_bytes >= v2.total_bytes, "V1 is the uncompressed size");
+            let meta = v2;
 
-            // fetch every chunk, verify checksum, decode records
-            let mut records = Vec::new();
-            for i in 0..meta.chunks {
-                let r = svc
-                    .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
-                        height: meta.height,
-                        format: SNAPSHOT_FORMAT_V2,
-                        chunk: i,
-                    }))
-                    .await
-                    .unwrap()
-                    .into_inner();
-                let cksum: [u8; 32] =
-                    <sha2::Sha256 as sha2::Digest>::digest(&r.chunk).into();
-                assert_eq!(
-                    &cksum[..],
-                    &r.checksum[..],
-                    "chunk {i} checksum mismatch"
-                );
-                records.extend(layer_app::decode_snapshot_chunk_wire(&r.chunk, meta.format).unwrap());
+            // Fetch every chunk in each format exactly as that joiner would:
+            // RC22 decodes V2 with the format-aware decoder; RC21 decodes
+            // V1 with the raw decoder and knows nothing about compression.
+            for offer in [v2, v1] {
+                let mut records = Vec::new();
+                let mut wire_total = 0u64;
+                for i in 0..offer.chunks {
+                    let r = svc
+                        .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
+                            height: offer.height,
+                            format: offer.format,
+                            chunk: i,
+                        }))
+                        .await
+                        .unwrap()
+                        .into_inner();
+                    wire_total += r.chunk.len() as u64;
+                    let cksum: [u8; 32] =
+                        <sha2::Sha256 as sha2::Digest>::digest(&r.chunk).into();
+                    assert_eq!(
+                        &cksum[..],
+                        &r.checksum[..],
+                        "format {} chunk {i} checksum mismatch",
+                        offer.format
+                    );
+                    let decoded = if offer.format == layer_app::SNAPSHOT_FORMAT_V1 {
+                        layer_app::decode_snapshot_chunk(&r.chunk).unwrap()
+                    } else {
+                        layer_app::decode_snapshot_chunk_wire(&r.chunk, offer.format).unwrap()
+                    };
+                    records.extend(decoded);
+                }
+                assert_eq!(wire_total, offer.total_bytes, "advertised size is exact");
+                assert!(!records.is_empty(), "genesis must produce KV records");
+
+                // whole-dump authentication: recomputed root == advertised root
+                let mut root = [0u8; 32];
+                root.copy_from_slice(&offer.state_root);
+                assert!(layer_app::verify_snapshot_root(&records, &root));
             }
-            assert!(!records.is_empty(), "genesis must produce KV records");
-
-            // whole-dump authentication: recomputed root == advertised root
-            let mut root = [0u8; 32];
-            root.copy_from_slice(&meta.state_root);
-            assert!(layer_app::verify_snapshot_root(&records, &root));
 
             // wrong height -> NotFound
             let err = svc
                 .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
                     height: meta.height + 1,
-                    format: SNAPSHOT_FORMAT_V2,
+                    format: layer_app::SNAPSHOT_FORMAT_V2,
                     chunk: 0,
                 }))
                 .await
@@ -1366,7 +1397,7 @@ mod tests {
             let err = svc
                 .load_snapshot_chunk(Request::new(LoadSnapshotChunkRequest {
                     height: meta.height,
-                    format: SNAPSHOT_FORMAT_V2,
+                    format: layer_app::SNAPSHOT_FORMAT_V2,
                     chunk: 99,
                 }))
                 .await

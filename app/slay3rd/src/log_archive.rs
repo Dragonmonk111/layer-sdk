@@ -5,8 +5,10 @@
 //! them. Measured on live testnet logs (20 MiB sample, 2026-12-02): zstd -3
 //! compresses ~3.0x — not more, because every finalization line carries
 //! ~3kB of incompressible certificate hex. Still worth it: a week of logs
-//! at 3x is a third the disk. (If the cert hex ever moves behind debug!,
-//! the compressible fraction jumps — the repetitive lines compress ~15x.)
+//! at 3x is a third the disk. RC22 also moves the cert hex behind debug!
+//! (info lines keep a fingerprint + signer bitmap), so logs written by
+//! RC22+ are mostly repetitive text and should compress far better; that
+//! ratio is unmeasured until RC22 runs on a live seat.
 //!
 //! Design discipline:
 //! - NEVER compress the file currently being written. Naming-format

@@ -1522,16 +1522,51 @@ pub const SNAPSHOT_CHUNK_MAX_DECOMPRESSED: usize = 64 * 1024 * 1024;
 /// Chunk payloads stay below this; a record is never split across chunks.
 pub const SNAPSHOT_CHUNK_TARGET: usize = 8 * 1024 * 1024;
 
-/// One transport chunk of a state-sync snapshot.
+/// One transport chunk of a state-sync snapshot, stored in V2 form.
 #[derive(Clone)]
 pub struct SnapshotChunk {
-    /// Record stream `[key_len u32le | key | val_len u32le | val]*`, keys
-    /// ascending, `_`-prefixed sidecar keys excluded.
+    /// zstd-compressed record stream `[key_len u32le | key | val_len u32le
+    /// | val]*`, keys ascending, `_`-prefixed sidecar keys excluded.
     pub data: Vec<u8>,
     /// sha256(data) — corruption detection only; authentication is the
     /// whole-dump `state_root` check on the joiner.
     pub checksum: [u8; 32],
+    /// Length of the uncompressed record stream, so a donor can advertise
+    /// the V1 transfer size without decompressing every chunk.
+    pub raw_len: u64,
 }
+
+impl SnapshotChunk {
+    /// Wire bytes and checksum for `format`. V2 serves the stored
+    /// compressed bytes; V1 decompresses (bounded) and checksums the raw
+    /// record stream, which is exactly what an RC21 joiner verifies and
+    /// decodes. Any other format is unsupported.
+    pub fn to_wire(&self, format: u32) -> PulsarResult<(Vec<u8>, [u8; 32])> {
+        match format {
+            SNAPSHOT_FORMAT_V2 => Ok((self.data.clone(), self.checksum)),
+            SNAPSHOT_FORMAT_V1 => {
+                let raw = zstd::bulk::Decompressor::new()
+                    .and_then(|mut d| d.decompress(&self.data, SNAPSHOT_CHUNK_MAX_DECOMPRESSED))
+                    .map_err(|e| {
+                        StdError::generic_err(format!("snapshot chunk decompress failed: {e}"))
+                    })?;
+                let checksum = Sha256::digest(&raw).into();
+                Ok((raw, checksum))
+            }
+            other => Err(StdError::generic_err(format!(
+                "unsupported snapshot format {other}"
+            ))
+            .into()),
+        }
+    }
+}
+
+/// Formats a donor can serve from one stored export, in the order they
+/// are advertised. V1 MUST stay last: RC21 joiners pick the offer with
+/// `max_by_key(height)`, which returns the LAST maximum, so listing V1
+/// last makes an un-upgraded joiner fetch the raw format it can decode.
+/// RC22+ joiners pick the highest format they support at the top height.
+pub const SNAPSHOT_FORMATS_SERVED: [u32; 2] = [SNAPSHOT_FORMAT_V2, SNAPSHOT_FORMAT_V1];
 
 /// Exported state-sync snapshot: metadata + transport chunks.
 #[derive(Clone)]
@@ -1541,10 +1576,21 @@ pub struct SnapshotExport {
     /// `state_root` recomputed over the exported records (same storage
     /// snapshot as the records themselves).
     pub state_root: [u8; 32],
-    /// Always `SNAPSHOT_FORMAT_V1` today.
+    /// Format the chunks are stored in (`SNAPSHOT_FORMAT_V2`). Donors also
+    /// serve V1 on request via `SnapshotChunk::to_wire`.
     pub format: u32,
     /// Transport chunks, in order.
     pub chunks: Vec<SnapshotChunk>,
+}
+
+impl SnapshotExport {
+    /// Total wire bytes of a full transfer in `format`.
+    pub fn wire_bytes(&self, format: u32) -> u64 {
+        match format {
+            SNAPSHOT_FORMAT_V1 => self.chunks.iter().map(|c| c.raw_len).sum(),
+            _ => self.chunks.iter().map(|c| c.data.len() as u64).sum(),
+        }
+    }
 }
 
 /// zstd-compress one chunk's record stream for wire transmission (V2).
@@ -1555,6 +1601,7 @@ fn compress_chunk(raw: Vec<u8>) -> PulsarResult<SnapshotChunk> {
         .map_err(|e| StdError::generic_err(format!("snapshot chunk compress failed: {e}")))?;
     Ok(SnapshotChunk {
         checksum: Sha256::digest(&data).into(),
+        raw_len: raw.len() as u64,
         data,
     })
 }
@@ -2406,6 +2453,26 @@ mod tests {
         assert!(!records.is_empty(), "genesis must produce KV records");
         // no sidecar keys leaked into the dump
         assert!(records.iter().all(|(k, _)| k.first() != Some(&b'_')));
+
+        // V1 serving for RC21 joiners: raw bytes, checksum over the raw
+        // bytes, exact advertised length, and the raw decoder yields the
+        // identical record stream the V2 path produced.
+        let mut v1_records = Vec::new();
+        for c in &exp.chunks {
+            let (raw, cksum) = c.to_wire(SNAPSHOT_FORMAT_V1).unwrap();
+            assert_eq!(raw.len() as u64, c.raw_len);
+            let expect: [u8; 32] = Sha256::digest(&raw).into();
+            assert_eq!(cksum, expect);
+            v1_records.extend(decode_snapshot_chunk(&raw).unwrap());
+            let (v2_bytes, v2_cksum) = c.to_wire(SNAPSHOT_FORMAT_V2).unwrap();
+            assert_eq!((v2_bytes, v2_cksum), (c.data.clone(), c.checksum));
+        }
+        assert_eq!(v1_records, records);
+        assert_eq!(
+            exp.wire_bytes(SNAPSHOT_FORMAT_V1),
+            exp.chunks.iter().map(|c| c.raw_len).sum::<u64>()
+        );
+        assert!(exp.chunks[0].to_wire(99).is_err());
 
         // whole-dump root check: clean, shuffled, tampered, dropped
         assert!(verify_snapshot_root(&records, &exp.state_root));
