@@ -531,10 +531,34 @@ impl<
 
         // Inform the batcher so it can aggregate our vote with others.
         batcher.constructed(Vote::Notarize(notarize.clone())).await;
+        // Time the journal append+sync: the notarize is not broadcast until
+        // this completes, so a slow flush delays the leader's proposal. With
+        // the post-send trace this brackets build -> journal -> send.
+        let journal_start = self.context.current();
         // Record the vote locally before sharing it.
         self.handle_notarize(notarize.clone()).await;
         // Keep the vote durable for crash recovery.
         self.sync_journal(view).await;
+        let journal_ms = self
+            .context
+            .current()
+            .duration_since(journal_start)
+            .unwrap_or_default()
+            .as_millis();
+        if self
+            .state
+            .leader_index(view)
+            .is_some_and(|idx| self.state.is_me(idx))
+        {
+            info!(
+                view = %view,
+                payload = ?notarize.proposal.payload,
+                journal_ms,
+                "notarize journaled"
+            );
+        } else {
+            debug!(view = %view, journal_ms, "notarize journaled");
+        }
 
         // Broadcast the notarize vote
         debug!(
