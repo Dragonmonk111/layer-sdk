@@ -127,17 +127,31 @@ impl VmCache {
     ) -> Result<(), VmError> {
         // Require the committed blob first — never depend on node-local cache
         // state alone, or warm/cold nodes disagree on tx outcome.
-        let reader = prefixed_read(storage, NAMESPACE_WASM);
 
         // Read-only external queries skip the check below once it has passed
         // for this checksum in this process: loading the blob and re-hashing
         // the cached wasm dominated query time. Transactions, check_tx and
         // simulations always run the full check.
-        let key = <[u8; 32]>::try_from(checksum.as_slice()).ok();
-        if EXTERNAL_QUERY.with(|flag| flag.get()) && key.is_some_and(|key| self.is_warm(&key)) {
+        if self.on_fast_path(checksum) {
             return Ok(());
         }
+        self.full_check(storage, checksum)
+    }
 
+    /// True when this call may skip the full check: an external query for a
+    /// checksum that has already passed it in this process.
+    fn on_fast_path(&self, checksum: &Checksum) -> bool {
+        EXTERNAL_QUERY.with(|flag| flag.get())
+            && <[u8; 32]>::try_from(checksum.as_slice()).is_ok_and(|key| self.is_warm(&key))
+    }
+
+    fn full_check(
+        &self,
+        storage: &dyn ReadonlyStorage,
+        checksum: &Checksum,
+    ) -> Result<(), VmError> {
+        let reader = prefixed_read(storage, NAMESPACE_WASM);
+        let key = <[u8; 32]>::try_from(checksum.as_slice()).ok();
         let blob = CODE_BYTES
             .load(&reader, &GasMeter::infinite(), checksum.as_slice())
             .map_err(|e| {
@@ -487,6 +501,7 @@ impl VmCache {
     ) -> (Result<Result<Binary, String>, VmError>, u64) {
         // Hydrate from committed state if the node-local cache is cold
         // (e.g. after state-sync). Deterministic across nodes.
+        let fast_path = self.on_fast_path(checksum);
         if let Err(e) = self.ensure_cached(global_storage, checksum) {
             return (Err(e), 0);
         }
@@ -504,6 +519,21 @@ impl VmCache {
 
         let mut instance = match self.cache.get_instance(checksum, backend, options) {
             Ok(i) => i,
+            // The fast path trusted the node-local cache. If the code will not load,
+            // run the check that was skipped (it rehydrates from state) and try once
+            // more, so the query ends as it would have without the fast path.
+            Err(_) if fast_path => {
+                if let Err(e) = self.full_check(global_storage, checksum) {
+                    return (Err(e), 0);
+                }
+                // SAFETY: as above
+                let backend =
+                    unsafe { make_backend(sm, &mut contract, global_storage, meter, &env.block) };
+                match self.cache.get_instance(checksum, backend, options) {
+                    Ok(i) => i,
+                    Err(e) => return (Err(e), 0),
+                }
+            }
             // No gas used yet
             Err(e) => return (Err(e), 0),
         };
@@ -585,6 +615,39 @@ mod tests {
         }
         // The flag is cleared when the scope ends.
         assert!(vm.ensure_cached(&empty, &checksum).is_err());
+    }
+
+    #[test]
+    fn fast_path_query_recovers_from_a_damaged_cache() {
+        let path = "/tmp/slay3r/test-fast-path-recovers";
+        let _ = std::fs::remove_dir_all(path);
+        std::fs::create_dir_all(path).unwrap();
+
+        let checksum = VmCache::init(path).store_code(CW20_BASE).unwrap().0;
+        let store = MemoryStore::new();
+        let mut writer = store.writer();
+        commit_code(&mut writer, &checksum, CW20_BASE);
+
+        // A second cache on the same directory: nothing compiled in memory yet.
+        let vm = VmCache::init(path);
+        vm.ensure_cached(&writer, &checksum).unwrap();
+
+        // Damage the node-local cache: the wasm file and the compiled modules go.
+        std::fs::remove_dir_all(path).unwrap();
+        std::fs::create_dir_all(path).unwrap();
+
+        let env = mock_env();
+        let contract = AccountId::unchecked("My first cw20");
+        let meter = GasMeter::infinite();
+        let sm = StateMachine::new(&AppConfig::new(path));
+        let msg = br#"{"token_info":{}}"#;
+
+        let _scope = ExternalQueryScope::enter();
+        assert!(vm.on_fast_path(&checksum));
+        let (res, _) = vm.query(&checksum, &env, msg, &writer, &contract, &meter, &sm);
+        // The contract was never instantiated, so it answers with its own error;
+        // what matters is that the code loaded.
+        assert!(res.is_ok(), "{res:?}");
     }
 
     #[test]
