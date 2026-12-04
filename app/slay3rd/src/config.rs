@@ -156,6 +156,12 @@ pub struct NodeConfig {
     #[serde(default)]
     pub pruning_keep_heights: Option<u64>,
 
+    /// Run the gRPC server on its own runtime with this many threads.
+    /// Contract queries execute synchronously, so on the shared runtime
+    /// they compete with consensus for its worker threads. Unset = shared.
+    #[serde(default)]
+    pub query_threads: Option<usize>,
+
     /// Coordinated set-change restart anchor (docs/R9_SET_CHANGE_RUNBOOK.md).
     /// When the consensus journal is wiped for a validator-set change, every
     /// seat must resume consensus on the SAME parent — but a non-atomic halt
@@ -369,6 +375,7 @@ impl Default for NodeConfig {
             insecure_devnet: false,
             pruning: default_pruning(),
             pruning_keep_heights: None,
+            query_threads: None,
             restart_anchor: None,
             finality_backfill: None,
             observer: None,
@@ -500,6 +507,7 @@ mod tests {
             insecure_devnet: false,
             pruning: default_pruning(),
             pruning_keep_heights: None,
+            query_threads: None,
             restart_anchor: None,
             finality_backfill: None,
             observer: None,

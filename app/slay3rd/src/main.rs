@@ -1586,8 +1586,9 @@ let participants = match commonware_utils::ordered::Set::try_from(participant_ke
             chain_id: config.chain_id.clone(),
         };
 
-        tokio::spawn(async move {
-            info!(addr = %grpc_addr, "Starting gRPC server with Cosmos query dispatch");
+        let query_threads = config.query_threads.filter(|n| *n > 0);
+        let serve = async move {
+            info!(addr = %grpc_addr, ?query_threads, "Starting gRPC server with Cosmos query dispatch");
 
             // Build an axum Router with the Cosmos query fallback service.
             // This catches all paths not handled by the tonic services (BroadcastTx, SyncQuery).
@@ -1630,7 +1631,26 @@ let participants = match commonware_utils::ordered::Set::try_from(participant_ke
                 .serve(grpc_addr)
                 .await
                 .expect("gRPC server failed");
-        });
+        };
+        match query_threads {
+            Some(threads) => {
+                std::thread::Builder::new()
+                    .name("grpc-runtime".into())
+                    .spawn(move || {
+                        tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(threads)
+                            .thread_name("grpc-query")
+                            .enable_all()
+                            .build()
+                            .expect("gRPC runtime")
+                            .block_on(serve)
+                    })
+                    .expect("spawn gRPC runtime thread");
+            }
+            None => {
+                tokio::spawn(serve);
+            }
+        }
 
         info!(grpc_listen = %config.grpc_listen, "gRPC server spawned with Cosmos query dispatch");
     }
