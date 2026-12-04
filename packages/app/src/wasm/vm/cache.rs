@@ -569,7 +569,7 @@ mod tests {
         let without_code = MemoryStore::new();
         let empty = without_code.writer();
 
-        // Not yet checked in this process: the full check runs even for a query.
+        // First call for this checksum: even a query runs the full check.
         {
             let _scope = ExternalQueryScope::enter();
             assert!(vm.ensure_cached(&empty, &checksum).is_err());
