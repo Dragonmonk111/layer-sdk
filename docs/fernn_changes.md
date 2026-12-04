@@ -1,7 +1,7 @@
 # fernn changes
 
-Three changes on top of upstream `slay3rd-rc22-forensics`. None affects
-consensus or state on a running chain.
+Three changes and an ARM Dockerfile on top of upstream `slay3rd-rc22-forensics`.
+None affects consensus or state on a running chain.
 
 ## What was updated
 
@@ -9,6 +9,10 @@ consensus or state on a running chain.
    repeated on every call.
 2. **`query_threads`.** Contract queries get their own threads instead of
    sharing two with consensus. Config: `query_threads = N`, off by default.
+   Recommended: `1` on a validator, which keeps queries off the consensus
+   threads. `4` to `6` on a node that serves queries, leaving two cores for
+   consensus. More than 6 does not help simple queries (see the lock below).
+   Measured with 1 and 6 only.
 3. **Devnet genesis fix.** Since rc21 the built-in devnet genesis writes its
    deployer address as `jclaw1...`, but a chain below the cutover height
    (9,780,000) only accepts `juno1...`, so a new devnet stopped at block 0
@@ -16,6 +20,9 @@ consensus or state on a running chain.
    New chains only: a node with existing chain data never runs genesis, so
    updating a node on an existing chain is not affected. Networks that start
    from a genesis file are not affected either.
+4. **`docker/Dockerfile.slay3rd-arm64`.** The upstream Dockerfile for 64-bit ARM
+   (Raspberry Pi 5, Apple-silicon Macs under Docker). Upstream's file is
+   untouched. Pinned to cortex-a76; not for a Pi 4.
 
 ## Gains
 
