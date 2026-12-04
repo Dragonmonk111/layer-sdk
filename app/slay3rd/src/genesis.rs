@@ -23,7 +23,9 @@ pub fn devnet_deployer_address() -> String {
     cosmrs::crypto::secp256k1::SigningKey::from_slice(&seed[..32])
         .expect("valid secp256k1 key from SHA256 seed")
         .public_key()
-        .account_id(layer_std::BECH32_PREFIX)
+        // The prefix in force now: a fresh chain starts before the cutover and
+        // only parses juno1, so a jclaw1 address here fails genesis.
+        .account_id(layer_std::active_hrp())
         .expect("valid bech32 address")
         .to_string()
 }
