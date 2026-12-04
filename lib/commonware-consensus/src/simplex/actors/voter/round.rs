@@ -12,7 +12,7 @@ use std::{
     mem::replace,
     time::{Duration, SystemTime},
 };
-use tracing::debug;
+use tracing::{debug, info};
 
 /// Tracks the leader of a round.
 #[derive(Debug, Clone)]
@@ -56,6 +56,8 @@ pub struct Round<S: Scheme, D: Digest> {
     nullification: Option<Nullification<S>>,
     broadcast_nullify: bool,
     broadcast_nullification: bool,
+    nullified_at: Option<SystemTime>,
+    ancestry_wait_logged: bool,
     finalization: Option<Finalization<S, D>>,
     broadcast_finalize: bool,
     broadcast_finalization: bool,
@@ -80,6 +82,8 @@ impl<S: Scheme, D: Digest> Round<S, D> {
             nullification: None,
             broadcast_nullify: false,
             broadcast_nullification: false,
+            nullified_at: None,
+            ancestry_wait_logged: false,
             finalization: None,
             broadcast_finalize: false,
             broadcast_finalization: false,
@@ -260,8 +264,41 @@ impl<S: Scheme, D: Digest> Round<S, D> {
     /// Sets a proposal received from the batcher (leader's first notarize vote).
     ///
     /// Returns true if the proposal should trigger verification, false otherwise.
+    /// Records when this seat nullified the view, for admission forensics.
+    pub fn note_nullified(&mut self, when: SystemTime) {
+        if self.nullified_at.is_none() {
+            self.nullified_at = Some(when);
+        }
+    }
+
+    /// Notes that ancestry blocked verification, once per round.
+    pub fn note_ancestry_wait(&mut self) -> bool {
+        !replace(&mut self.ancestry_wait_logged, true)
+    }
+
     pub fn set_proposal(&mut self, proposal: Proposal<D>) -> bool {
         if self.broadcast_nullify {
+            // RC22 dead-leader forensics: a proposal arriving after this
+            // seat already nullified the view is discarded here, and the
+            // timeout metric then reads LeaderTimeout (no proposal
+            // recorded). Log the discard with the parent view and how late
+            // it arrived, so a missed leader slot is attributable without
+            // a debug rebuild.
+            let now = SystemTime::now();
+            info!(
+                view = %proposal.round.view(),
+                parent_view = %proposal.parent,
+                payload = ?proposal.payload,
+                since_nullify_ms = self
+                    .nullified_at
+                    .and_then(|t| now.duration_since(t).ok())
+                    .map(|d| d.as_millis() as u64),
+                since_view_entry_ms = now
+                    .duration_since(self.start)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
+                "proposal dropped: view already nullified by this seat (after_nullify)"
+            );
             return false;
         }
         match self.proposal.update(&proposal, false) {

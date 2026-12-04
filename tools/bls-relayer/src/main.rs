@@ -1262,7 +1262,7 @@ const LAYER_CHAIN_ID: &str = "junoclaw-g1";
 const LAYER_FEE_DENOM: &str = "ujclaw";
 const LAYER_ACCOUNT_NUMBER: u64 = 17;
 const LAYER_GAS: u64 = 4_000_000;
-const LAYER_BECH32: &str = "juno";
+const LAYER_BECH32: &str = "jclaw";
 // JunoClaw charges GAS_COST_TX_BYTE=10 per tx byte at DeliverTx, metered
 // against fee.gas_limit — a store-code tx over ~400KB needs more than the
 // default 4M. estimate: tx_len ~= wasm + ~1.4KB proto/envelope overhead.

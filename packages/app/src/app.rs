@@ -295,6 +295,18 @@ impl<T: PersistentStorage + 'static> App<T> {
         match (state, block) {
             (Some(state), Some(block)) => {
                 debug!(?state, "Loaded state from storage");
+                // If the bech32 cutover already executed (marker committed),
+                // this seat must render/accept jclaw immediately on boot —
+                // e.g. a state-synced joiner landing past the height.
+                {
+                    let reader = self.storage.reader();
+                    let app_store = prefixed_read(&reader, NAMESPACE_APP);
+                    if crate::wasm::bech32_migrate::already_migrated(&app_store, &meter)
+                        .map_err(|e| AppLoadError::InvalidState(e.to_string()))?
+                    {
+                        layer_std::set_jclaw_mode(true);
+                    }
+                }
                 let data = InnerData {
                     block,
                     chain_id: state.chain_id,
@@ -310,6 +322,14 @@ impl<T: PersistentStorage + 'static> App<T> {
     /// Called once upon blockchain startup with genesis info, before anything else is called
     pub fn init(&mut self, request: InitChainRequest) -> PulsarResult<InitChainResponse> {
         let _span = debug_span!("app.init").entered();
+        // A chain born at/after the cutover height starts in jclaw mode
+        // (with the const unset (0), every fresh genesis is born jclaw —
+        // only existing state, which never re-runs init, stays legacy).
+        if request.initial_height.saturating_sub(1)
+            >= crate::wasm::bech32_migrate::BECH32_REENCODE_HEIGHT
+        {
+            layer_std::set_jclaw_mode(true);
+        }
         // Store the state
         let chain_id = request.chain_id.clone();
         let last_block = BlockInfo {
@@ -392,6 +412,10 @@ impl<T: PersistentStorage + 'static> App<T> {
     pub fn query(&self, request: Query) -> PulsarResult<QueryResponse<PulsarError>> {
         let span = debug_span!("query", ?request, success = Empty, error = Empty).entered();
         let reader = self.storage.reader();
+        // Read-only queries may take the `VmCache::ensure_cached` fast path.
+        // A simulation runs the transaction path, so it does not.
+        let _external =
+            (!matches!(request, Query::Simulate(_))).then(crate::wasm::ExternalQueryScope::enter);
 
         // note, simulate needs different limit
         let meter = match &request {
@@ -704,6 +728,14 @@ impl<T: PersistentStorage + 'static> App<T> {
         let mut events = self
             .logic
             .begin_block(&mut writer, &begin_meter, &full_block)?;
+
+        // One-shot storage rewrite for the juno1 -> jclaw1 cutover: runs
+        // inside the upgrade block's commit so every seat applies the same
+        // deterministic rewrite at the same height (marker-gated, see
+        // wasm::bech32_migrate).
+        if block.height == crate::wasm::bech32_migrate::BECH32_REENCODE_HEIGHT {
+            crate::wasm::bech32_migrate::run(&mut writer, block.height)?;
+        }
 
         // Set the block gas meter to limit total gas usage by all txs
         let meter = self.block_gas_meter();
@@ -1242,10 +1274,7 @@ impl<T: PersistentStorage + 'static> App<T> {
 
             let rec_len = 4 + key.len() + 4 + value.len();
             if cur.len() + rec_len > SNAPSHOT_CHUNK_TARGET && !cur.is_empty() {
-                chunks.push(SnapshotChunk {
-                    checksum: Sha256::digest(&cur).into(),
-                    data: std::mem::take(&mut cur),
-                });
+                chunks.push(compress_chunk(std::mem::take(&mut cur))?);
             }
             cur.extend_from_slice(&(key.len() as u32).to_le_bytes());
             cur.extend_from_slice(&key);
@@ -1255,16 +1284,13 @@ impl<T: PersistentStorage + 'static> App<T> {
         reader.abort();
 
         if !cur.is_empty() || chunks.is_empty() {
-            chunks.push(SnapshotChunk {
-                checksum: Sha256::digest(&cur).into(),
-                data: cur,
-            });
+            chunks.push(compress_chunk(cur)?);
         }
 
         Ok(SnapshotExport {
             height,
             state_root: merkle_root(&leaves),
-            format: SNAPSHOT_FORMAT_V1,
+            format: SNAPSHOT_FORMAT_V2,
             chunks,
         })
     }
@@ -1483,19 +1509,68 @@ impl<W: Transaction> Transaction for TrackingWriter<W> {
 /// Snapshot wire format — bump if the record/chunk layout changes.
 pub const SNAPSHOT_FORMAT_V1: u32 = 1;
 
+/// V2: chunk `data` is zstd-compressed (level 3) before transmission; the
+/// per-chunk sha256 checksum covers the COMPRESSED bytes exactly as they
+/// travel. Decompressed content is byte-identical to the V1 record stream,
+/// so the joiner's whole-dump merkle authentication is unchanged. RC22
+/// archive compression — donor transfer cost was the joiner-sync bottleneck.
+pub const SNAPSHOT_FORMAT_V2: u32 = 2;
+
+/// Upper bound on one chunk's decompressed size. Honest chunks target
+/// SNAPSHOT_CHUNK_TARGET (8 MiB) pre-compression and a record is never
+/// split, so a chunk can exceed the target by one large record — 64 MiB
+/// covers any plausible single state value while still bounding a
+/// malicious donor's decompression bomb.
+pub const SNAPSHOT_CHUNK_MAX_DECOMPRESSED: usize = 64 * 1024 * 1024;
+
 /// Chunk payloads stay below this; a record is never split across chunks.
 pub const SNAPSHOT_CHUNK_TARGET: usize = 8 * 1024 * 1024;
 
-/// One transport chunk of a state-sync snapshot.
+/// One transport chunk of a state-sync snapshot, stored in V2 form.
 #[derive(Clone)]
 pub struct SnapshotChunk {
-    /// Record stream `[key_len u32le | key | val_len u32le | val]*`, keys
-    /// ascending, `_`-prefixed sidecar keys excluded.
+    /// zstd-compressed record stream `[key_len u32le | key | val_len u32le
+    /// | val]*`, keys ascending, `_`-prefixed sidecar keys excluded.
     pub data: Vec<u8>,
     /// sha256(data) — corruption detection only; authentication is the
     /// whole-dump `state_root` check on the joiner.
     pub checksum: [u8; 32],
+    /// Length of the uncompressed record stream, so a donor can advertise
+    /// the V1 transfer size without decompressing every chunk.
+    pub raw_len: u64,
 }
+
+impl SnapshotChunk {
+    /// Wire bytes and checksum for `format`. V2 serves the stored
+    /// compressed bytes; V1 decompresses (bounded) and checksums the raw
+    /// record stream, which is exactly what an RC21 joiner verifies and
+    /// decodes. Any other format is unsupported.
+    pub fn to_wire(&self, format: u32) -> PulsarResult<(Vec<u8>, [u8; 32])> {
+        match format {
+            SNAPSHOT_FORMAT_V2 => Ok((self.data.clone(), self.checksum)),
+            SNAPSHOT_FORMAT_V1 => {
+                let raw = zstd::bulk::Decompressor::new()
+                    .and_then(|mut d| d.decompress(&self.data, SNAPSHOT_CHUNK_MAX_DECOMPRESSED))
+                    .map_err(|e| {
+                        StdError::generic_err(format!("snapshot chunk decompress failed: {e}"))
+                    })?;
+                let checksum = Sha256::digest(&raw).into();
+                Ok((raw, checksum))
+            }
+            other => Err(StdError::generic_err(format!(
+                "unsupported snapshot format {other}"
+            ))
+            .into()),
+        }
+    }
+}
+
+/// Formats a donor can serve from one stored export, in the order they
+/// are advertised. V1 MUST stay last: RC21 joiners pick the offer with
+/// `max_by_key(height)`, which returns the LAST maximum, so listing V1
+/// last makes an un-upgraded joiner fetch the raw format it can decode.
+/// RC22+ joiners pick the highest format they support at the top height.
+pub const SNAPSHOT_FORMATS_SERVED: [u32; 2] = [SNAPSHOT_FORMAT_V2, SNAPSHOT_FORMAT_V1];
 
 /// Exported state-sync snapshot: metadata + transport chunks.
 #[derive(Clone)]
@@ -1505,10 +1580,55 @@ pub struct SnapshotExport {
     /// `state_root` recomputed over the exported records (same storage
     /// snapshot as the records themselves).
     pub state_root: [u8; 32],
-    /// Always `SNAPSHOT_FORMAT_V1` today.
+    /// Format the chunks are stored in (`SNAPSHOT_FORMAT_V2`). Donors also
+    /// serve V1 on request via `SnapshotChunk::to_wire`.
     pub format: u32,
     /// Transport chunks, in order.
     pub chunks: Vec<SnapshotChunk>,
+}
+
+impl SnapshotExport {
+    /// Total wire bytes of a full transfer in `format`.
+    pub fn wire_bytes(&self, format: u32) -> u64 {
+        match format {
+            SNAPSHOT_FORMAT_V1 => self.chunks.iter().map(|c| c.raw_len).sum(),
+            _ => self.chunks.iter().map(|c| c.data.len() as u64).sum(),
+        }
+    }
+}
+
+/// zstd-compress one chunk's record stream for wire transmission (V2).
+/// The checksum covers the compressed bytes — verification is over what
+/// actually traveled, and corruption detection semantics are unchanged.
+fn compress_chunk(raw: Vec<u8>) -> PulsarResult<SnapshotChunk> {
+    let data = zstd::bulk::compress(&raw, 3)
+        .map_err(|e| StdError::generic_err(format!("snapshot chunk compress failed: {e}")))?;
+    Ok(SnapshotChunk {
+        checksum: Sha256::digest(&data).into(),
+        raw_len: raw.len() as u64,
+        data,
+    })
+}
+
+/// Decode one wire chunk honoring its advertised format: V1 is the raw
+/// record stream, V2 is zstd-compressed. Decompression is bounded by
+/// SNAPSHOT_CHUNK_MAX_DECOMPRESSED so a malicious donor cannot trivially
+/// memory-bomb a joiner. The checksum has already been verified over the
+/// wire bytes by the caller — this is format handling, not authentication.
+pub fn decode_snapshot_chunk_wire(
+    data: &[u8],
+    format: u32,
+) -> PulsarResult<Vec<(Vec<u8>, Vec<u8>)>> {
+    if format >= SNAPSHOT_FORMAT_V2 {
+        let raw = zstd::bulk::Decompressor::new()
+            .and_then(|mut d| d.decompress(data, SNAPSHOT_CHUNK_MAX_DECOMPRESSED))
+            .map_err(|e| {
+                StdError::generic_err(format!("snapshot chunk decompress failed: {e}"))
+            })?;
+        decode_snapshot_chunk(&raw)
+    } else {
+        decode_snapshot_chunk(data)
+    }
 }
 
 /// Decode one snapshot chunk's records — the joiner side of the wire
@@ -2318,7 +2438,7 @@ mod tests {
         app.init(mock_init(&genesis)).unwrap();
 
         let exp = app.snapshot_export().unwrap();
-        assert_eq!(exp.format, SNAPSHOT_FORMAT_V1);
+        assert_eq!(exp.format, SNAPSHOT_FORMAT_V2);
         assert!(!exp.chunks.is_empty());
         // embedded root equals the committed root
         assert_eq!(exp.state_root, app.compute_state_root().unwrap());
@@ -2331,11 +2451,32 @@ mod tests {
         // decode all records across chunk boundaries
         let mut records = Vec::new();
         for c in &exp.chunks {
-            records.extend(decode_snapshot_chunk(&c.data).unwrap());
+            // the joiner's path: format-aware wire decode, not the raw decoder
+            records.extend(decode_snapshot_chunk_wire(&c.data, exp.format).unwrap());
         }
         assert!(!records.is_empty(), "genesis must produce KV records");
         // no sidecar keys leaked into the dump
         assert!(records.iter().all(|(k, _)| k.first() != Some(&b'_')));
+
+        // V1 serving for RC21 joiners: raw bytes, checksum over the raw
+        // bytes, exact advertised length, and the raw decoder yields the
+        // identical record stream the V2 path produced.
+        let mut v1_records = Vec::new();
+        for c in &exp.chunks {
+            let (raw, cksum) = c.to_wire(SNAPSHOT_FORMAT_V1).unwrap();
+            assert_eq!(raw.len() as u64, c.raw_len);
+            let expect: [u8; 32] = Sha256::digest(&raw).into();
+            assert_eq!(cksum, expect);
+            v1_records.extend(decode_snapshot_chunk(&raw).unwrap());
+            let (v2_bytes, v2_cksum) = c.to_wire(SNAPSHOT_FORMAT_V2).unwrap();
+            assert_eq!((v2_bytes, v2_cksum), (c.data.clone(), c.checksum));
+        }
+        assert_eq!(v1_records, records);
+        assert_eq!(
+            exp.wire_bytes(SNAPSHOT_FORMAT_V1),
+            exp.chunks.iter().map(|c| c.raw_len).sum::<u64>()
+        );
+        assert!(exp.chunks[0].to_wire(99).is_err());
 
         // whole-dump root check: clean, shuffled, tampered, dropped
         assert!(verify_snapshot_root(&records, &exp.state_root));
@@ -2361,10 +2502,13 @@ mod tests {
             "missing record must shift root"
         );
 
-        // decoder rejects truncation
+        // decoder rejects truncation — through the wire path, since V2
+        // chunks are compressed: a truncated zstd frame must fail
+        // decompression before record parsing is even reached
         let truncated = &exp.chunks[0].data[..exp.chunks[0].data.len() - 1];
         assert!(
-            exp.chunks[0].data.is_empty() || decode_snapshot_chunk(truncated).is_err(),
+            exp.chunks[0].data.is_empty()
+                || decode_snapshot_chunk_wire(truncated, exp.format).is_err(),
             "truncated chunk must fail decode"
         );
     }
@@ -2394,7 +2538,7 @@ mod tests {
         let records: Vec<(Vec<u8>, Vec<u8>)> = exp
             .chunks
             .iter()
-            .flat_map(|c| decode_snapshot_chunk(&c.data).unwrap())
+            .flat_map(|c| decode_snapshot_chunk_wire(&c.data, exp.format).unwrap())
             .collect();
 
         let block = cosmwasm_std::BlockInfo {

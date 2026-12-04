@@ -78,6 +78,8 @@ use slay3rd::{
     mempool::Mempool,
     node::{FetchRequest, LayerNode},
     relay::LayerRelay,
+    log_archive::spawn_log_archive_task,
+    storage_census::spawn_census_task,
 };
 
 use layer_app::{App, AppConfig, StateMachine};
@@ -524,6 +526,14 @@ struct LayerReporter<S> {
     /// rc4: feeds every finalized digest to the LayerNode's certified-digest
     /// queue for exact-digest fetching in backfill_tick.
     certified_digest_tx: tokio::sync::mpsc::UnboundedSender<[u8; 32]>,
+    /// Consensus participant keys in SORTED binary order (the ordering the
+    /// RoundRobin elector indexes into), hex-encoded. Lets nullification
+    /// logs name the leader whose slot was skipped — per-seat proposal
+    /// observability, not just finalization tracking (RC22).
+    leader_keys: Arc<Vec<String>>,
+    /// ed25519 hex (lowercased) -> validator roster index, same mapping the
+    /// mesh/blocker logs use, so operators read one consistent seat numbering.
+    seat_of: Arc<std::collections::HashMap<String, usize>>,
     /// Certificate type flows through `Activity<S, _>`; PhantomData keeps the
     /// reporter generic over the consensus scheme (BLS-only or hybrid).
     _scheme: PhantomData<S>,
@@ -560,13 +570,35 @@ async fn run_executor<T: PersistentStorage + Send + Sync + 'static>(
             }
         };
 
+        // Evidence lives once, canonically, in the finality store (stored
+        // below). Info logs carry correlatable signals: the cert fingerprint
+        // and the signer bitmap (what `verify-cert certs` tallies). The full
+        // certificate hex is debug-only — it was ~95% of log volume and
+        // incompressible (RC22 fleet vote).
+        let cert_fp = if f.cert_bytes.is_empty() {
+            "none".to_string()
+        } else {
+            slay3rd::finality::cert_fingerprint(&f.cert_bytes)
+        };
+        let signers = slay3rd::finality::cert_signer_bitmap(&f.cert_bytes);
         tracing::info!(
             height = height,
             round = %f.round,
             payload_digest = %hex::encode(f.payload_digest),
             cert_len = f.cert_bytes.len(),
-            certificate = %hex::encode(&f.cert_bytes),
+            cert_fp = %cert_fp,
+            signers = %signers
+                .as_ref()
+                .map(|(k, n, _)| format!("{k}/{n}"))
+                .unwrap_or_else(|| "?".to_string()),
+            signer_bitmap = %signers.as_ref().map(|(_, _, b)| b.as_str()).unwrap_or("?"),
             "Block finalized with BLS threshold certificate (CONS-05)"
+        );
+        tracing::debug!(
+            height = height,
+            cert_fp = %cert_fp,
+            certificate = %hex::encode(&f.cert_bytes),
+            "Finalization certificate bytes (canonical copy: finality store)"
         );
 
         // CONS-05 + BLS light client: certificate, the exact signed Proposal
@@ -624,10 +656,31 @@ where
                 );
             }
             Activity::Nullification(nullification) => {
-                tracing::debug!(
-                    round = ?nullification.round,
-                    "View nullified (skipped)"
-                );
+                // A nullified view almost always means the leader never
+                // proposed (or proposed too late). RoundRobin leadership is
+                // view % participant_count over the SORTED participant set —
+                // name the seat so a silently-dead proposer shows up in every
+                // operator's log instead of being pieced together from stall
+                // forensics (the seat-2 incident, 2026-12-02).
+                let view_num = nullification.round.view().get();
+                let n = self.leader_keys.len() as u64;
+                if n > 0 {
+                    let idx = (view_num % n) as usize;
+                    let key = &self.leader_keys[idx];
+                    let prefix: String = key.chars().take(8).collect();
+                    let seat = self.seat_of.get(key).map(|i| *i as i64).unwrap_or(-1);
+                    tracing::warn!(
+                        view = view_num,
+                        leader_key = %prefix,
+                        seat_index = seat,
+                        "view nullified — leader seat did not propose in time"
+                    );
+                } else {
+                    tracing::warn!(
+                        view = view_num,
+                        "view nullified (skipped)"
+                    );
+                }
             }
             _ => {
                 tracing::trace!("Consensus activity received");
@@ -696,7 +749,68 @@ fn main() {
             }
         },
     };
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    // rc22 managed logs: stdout stays live, and when `[log]` is configured
+    // the node additionally writes rolling files with bounded retention —
+    // operators no longer hand-redirect stdout into unbounded files.
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    let mut _log_guard = None;
+    let file_layer = match &config.log {
+        None => None,
+        Some(log_cfg) => {
+            let dir = {
+                let p = std::path::PathBuf::from(&log_cfg.dir);
+                if p.is_absolute() {
+                    p
+                } else {
+                    std::path::PathBuf::from(&config.data_dir).join(p)
+                }
+            };
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| {
+                eprintln!("slay3rd: cannot create log dir '{}': {e}", dir.display());
+                std::process::exit(1);
+            });
+            let rotation = match log_cfg.rotation.to_ascii_lowercase().as_str() {
+                "daily" => tracing_appender::rolling::Rotation::DAILY,
+                "hourly" => tracing_appender::rolling::Rotation::HOURLY,
+                "never" => tracing_appender::rolling::Rotation::NEVER,
+                other => {
+                    eprintln!("slay3rd: unknown log rotation '{other}'; using daily");
+                    tracing_appender::rolling::Rotation::DAILY
+                }
+            };
+            let appender = tracing_appender::rolling::Builder::new()
+                .rotation(rotation)
+                .max_log_files(log_cfg.max_files)
+                .filename_prefix("slay3rd.log")
+                .build(&dir)
+                .unwrap_or_else(|e| {
+                    eprintln!("slay3rd: cannot open log files in '{}': {e}", dir.display());
+                    std::process::exit(1);
+                });
+            let (writer, guard) = tracing_appender::non_blocking(appender);
+            _log_guard = Some(guard);
+            eprintln!(
+                "slay3rd: managed logs at '{}' (rotation={}, max_files={})",
+                dir.display(),
+                log_cfg.rotation,
+                log_cfg.max_files
+            );
+            if log_cfg.compress_rotated {
+                spawn_log_archive_task(dir.clone());
+            }
+            Some(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(false)
+                    .with_writer(writer),
+            )
+        }
+    };
+    tracing_subscriber::registry()
+        .with(filter)
+        .with(tracing_subscriber::fmt::layer().with_writer(std::io::stdout))
+        .with(file_layer)
+        .init();
 
     info!(
         chain_id = %config.chain_id,
@@ -933,7 +1047,13 @@ async fn run_node(
             .collect(),
     );
 
-    let participants = match commonware_utils::ordered::Set::try_from(participant_keys.as_slice()) {
+        // Hex-encoded participant keys in the same sorted order the elector
+    // uses — shared with the reporter for nullification seat attribution.
+    let leader_key_hexes: Arc<Vec<String>> = Arc::new(
+        participant_keys.iter().map(|k| k.to_string().to_lowercase()).collect(),
+    );
+
+let participants = match commonware_utils::ordered::Set::try_from(participant_keys.as_slice()) {
         Ok(s) => s,
         Err(e) => {
             error!(error = %e, "Failed to build participant set (keys may be unordered or duplicate)");
@@ -1466,8 +1586,9 @@ async fn run_node(
             chain_id: config.chain_id.clone(),
         };
 
-        tokio::spawn(async move {
-            info!(addr = %grpc_addr, "Starting gRPC server with Cosmos query dispatch");
+        let query_threads = config.query_threads.filter(|n| *n > 0);
+        let serve = async move {
+            info!(addr = %grpc_addr, ?query_threads, "Starting gRPC server with Cosmos query dispatch");
 
             // Build an axum Router with the Cosmos query fallback service.
             // This catches all paths not handled by the tonic services (BroadcastTx, SyncQuery).
@@ -1510,7 +1631,26 @@ async fn run_node(
                 .serve(grpc_addr)
                 .await
                 .expect("gRPC server failed");
-        });
+        };
+        match query_threads {
+            Some(threads) => {
+                std::thread::Builder::new()
+                    .name("grpc-runtime".into())
+                    .spawn(move || {
+                        tokio::runtime::Builder::new_multi_thread()
+                            .worker_threads(threads)
+                            .thread_name("grpc-query")
+                            .enable_all()
+                            .build()
+                            .expect("gRPC runtime")
+                            .block_on(serve)
+                    })
+                    .expect("spawn gRPC runtime thread");
+            }
+            None => {
+                tokio::spawn(serve);
+            }
+        }
 
         info!(grpc_listen = %config.grpc_listen, "gRPC server spawned with Cosmos query dispatch");
     }
@@ -1736,6 +1876,10 @@ async fn run_node(
             }
         });
     }
+
+    // RC22 storage census: per-bucket sizes + measured growth rate, logged
+    // every 15min in the same taxonomy as tools/jc-storage-forecast.py.
+    spawn_census_task(config.data_dir.clone());
 
     // Re-broadcast payloads recovered from disk (certified but not executed
     // before restart) once peers have had time to connect.
@@ -2226,6 +2370,8 @@ async fn run_node(
         let reporter = LayerReporter::<HybridScheme> {
             exec_tx,
             certified_digest_tx: certified_digest_tx.clone(),
+            leader_keys: leader_key_hexes.clone(),
+            seat_of: seat_of.clone(),
             _scheme: PhantomData,
         };
         let consensus_cfg = SimplexConfig {
@@ -2246,7 +2392,7 @@ async fn run_node(
             certification_timeout: cert_timeout,
             timeout_retry,
             activity_timeout: commonware_consensus::types::ViewDelta::new(10),
-            skip_timeout: commonware_consensus::types::ViewDelta::new(5),
+            skip_timeout: commonware_consensus::types::ViewDelta::new(config.inactivity_timeout_views),
             fetch_timeout: Duration::from_secs(5),
             fetch_concurrent: 4,
         };
@@ -2266,6 +2412,8 @@ async fn run_node(
         let reporter = LayerReporter::<BlsScheme<ed25519::PublicKey, MinSig>> {
             exec_tx,
             certified_digest_tx: certified_digest_tx.clone(),
+            leader_keys: leader_key_hexes.clone(),
+            seat_of: seat_of.clone(),
             _scheme: PhantomData,
         };
         let consensus_cfg = SimplexConfig {
@@ -2286,7 +2434,7 @@ async fn run_node(
             certification_timeout: cert_timeout,
             timeout_retry,
             activity_timeout: commonware_consensus::types::ViewDelta::new(10),
-            skip_timeout: commonware_consensus::types::ViewDelta::new(5),
+            skip_timeout: commonware_consensus::types::ViewDelta::new(config.inactivity_timeout_views),
             fetch_timeout: Duration::from_secs(5),
             fetch_concurrent: 4,
         };

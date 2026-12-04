@@ -601,7 +601,11 @@ async fn search(Query(q): Query<SearchQ>) -> axum::response::Redirect {
     if q.len() == 64 && q.bytes().all(|b| b.is_ascii_hexdigit()) {
         return axum::response::Redirect::to(&format!("/tx/{}", q.to_ascii_uppercase()));
     }
-    if q.starts_with("juno1") || q.starts_with("osmo1") {
+    if q.starts_with("jclaw1")
+        || q.starts_with("juno1")
+        || q.starts_with("junoclaw1")
+        || q.starts_with("osmo1")
+    {
         return axum::response::Redirect::to(&format!("/address/{q}"));
     }
     axum::response::Redirect::to("/")

@@ -3,12 +3,33 @@
 //! Consensus only certifies 32-byte digests; the payload bytes behind a
 //! digest must outlive process restarts, otherwise a payload that was
 //! notarized (or finalized) but not yet executed is unrecoverable and the
-//! chain wedges. Each payload is written to `{dir}/{hex(digest)}.{height}`
-//! when this node certifies it (or executes it). Executed payloads are kept
-//! for a retention window so replayed finalizations can be recognised as
-//! stale and so peers that missed the relay can fetch them.
+//! chain wedges.
+//!
+//! ## Segment-packed layout (rc22)
+//!
+//! Payloads are appended to fixed-size segment files (`seg-{seq:010}.log`,
+//! ~4 MiB each) instead of one file per payload. The previous layout wrote
+//! `{hex(digest)}.{height}` per payload — every tiny payload paid the
+//! filesystem's minimum allocation unit (4 KiB on ext4) plus inode overhead,
+//! a 16x+ storage tax measured at 9-11% slack on mainnet and far worse under
+//! load (Fern's 3 GB/hr devnet discovery). Empty-block payloads are ~200
+//! bytes; packing them into append-only segments makes storage cost
+//! proportional to actual payload bytes.
+//!
+//! Record framing: `[magic u32][len u32][crc32 u32][height u64][digest 32B]
+//! [payload bytes]`, crc over height+digest+payload. On open, segments are
+//! scanned in sequence order and the first invalid record truncates the
+//! segment — a crash mid-append never corrupts earlier records.
+//!
+//! Legacy loose files are migrated into segments on first open and deleted.
+//!
+//! Pruning is logical-first: index entries below the horizon are dropped
+//! immediately; segment files are deleted once every record they hold is
+//! below the horizon. Because heights are roughly append-ordered, at most
+//! one boundary segment per prune epoch carries dead weight.
 
 use std::collections::BTreeMap;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 use crate::block::BlockPayload;
@@ -17,18 +38,44 @@ use crate::block::BlockPayload;
 ///
 /// Backfill beyond this window is served from the app's `_payload/`
 /// sidecar, which the node's pruning tier retains (validator: 540,000
-/// heights); past that, a node needs state sync. 64k payload files cost
-/// ~270 MB on disk (one 4 KiB block each).
+/// heights); past that, a node needs state sync. With segment packing,
+/// 64k empty-block payloads cost ~16 MiB of actual data instead of
+/// ~270 MiB of filesystem allocation slack.
 pub const DEFAULT_RETAIN_HEIGHTS: u64 = 65_536;
+
+/// Roll to a fresh segment when appending would exceed this size.
+/// 4 MiB ≈ 16k empty-block payloads: fine-grained enough that pruning
+/// rarely carries more than one partial segment of dead weight, coarse
+/// enough that file counts stay trivial under heavy load.
+const SEGMENT_TARGET_SIZE: u64 = 4 * 1024 * 1024;
+
+const RECORD_MAGIC: u32 = 0x314C_5350; // "PSL1" little-endian-ish tag
+const RECORD_HEADER_LEN: u64 = 4 + 4 + 4 + 8 + 32;
+
+struct Entry {
+    height: u64,
+    seq: u64,
+    offset: u64,
+}
 
 pub struct PayloadStore {
     /// `None` = in-memory mode (tests): nothing is persisted.
     dir: Option<PathBuf>,
-    /// digest -> payload height, for every payload present on disk.
-    index: BTreeMap<[u8; 32], u64>,
+    /// digest -> record location, for every payload present on disk.
+    index: BTreeMap<[u8; 32], Entry>,
     /// height -> digest reverse index, enabling peers to serve payload
     /// backfill requests by height without knowing digests.
     by_height: BTreeMap<u64, [u8; 32]>,
+    /// seq -> highest payload height recorded in that segment. A segment
+    /// whose max height is below the prune horizon is deleted wholesale.
+    seg_max_height: BTreeMap<u64, u64>,
+    /// Current append segment and its length.
+    cur_seq: u64,
+    cur_len: u64,
+    /// Prune watermark: records below this height are logically deleted.
+    /// Persisted to `PRUNE_WATERMARK` so a reopen doesn't resurrect
+    /// pruned records whose bytes still sit in a live boundary segment.
+    pruned_below: u64,
 }
 
 impl PayloadStore {
@@ -38,32 +85,191 @@ impl PayloadStore {
             dir: None,
             index: BTreeMap::new(),
             by_height: BTreeMap::new(),
+            seg_max_height: BTreeMap::new(),
+            cur_seq: 0,
+            cur_len: 0,
+            pruned_below: 0,
         }
     }
 
-    /// Open (or create) a store rooted at `dir`, indexing existing files.
+    /// Open (or create) a store rooted at `dir`: scans segments, truncates
+    /// any torn tail, then migrates legacy one-file-per-payload records
+    /// into the segment log.
     pub fn open(dir: impl Into<PathBuf>) -> std::io::Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(&dir)?;
-        let mut index = BTreeMap::new();
-        let mut by_height = BTreeMap::new();
-        for entry in std::fs::read_dir(&dir)? {
-            let name = entry?.file_name();
-            let Some(name) = name.to_str() else { continue };
-            if let Some((digest, height)) = parse_file_name(name) {
-                index.insert(digest, height);
-                by_height.insert(height, digest);
+        let mut store = PayloadStore {
+            dir: Some(dir),
+            index: BTreeMap::new(),
+            by_height: BTreeMap::new(),
+            seg_max_height: BTreeMap::new(),
+            cur_seq: 0,
+            cur_len: 0,
+            pruned_below: 0,
+        };
+        if let Some(wm) = store.watermark_path() {
+            if wm.exists() {
+                let bytes = std::fs::read(&wm)?;
+                if bytes.len() == 8 {
+                    store.pruned_below = u64::from_le_bytes(bytes.try_into().unwrap());
+                }
             }
         }
-        Ok(PayloadStore {
-            dir: Some(dir),
-            index,
-            by_height,
-        })
+        store.scan_segments()?;
+        store.migrate_legacy()?;
+        Ok(store)
     }
 
-    fn path(&self, digest: &[u8; 32], height: u64) -> Option<PathBuf> {
-        self.dir.as_ref().map(|d| d.join(format!("{}.{}", hex::encode(digest), height)))
+    fn watermark_path(&self) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join("PRUNE_WATERMARK"))
+    }
+
+    fn dir(&self) -> Option<&PathBuf> {
+        self.dir.as_ref()
+    }
+
+    fn seg_path(&self, seq: u64) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(format!("seg-{seq:010}.log")))
+    }
+
+    /// Scan all `seg-*.log` files in sequence order, validating record
+    /// framing and checksums. The first invalid or incomplete record in a
+    /// segment truncates it there — torn tails from a crash mid-append
+    /// are dropped, all earlier valid records survive.
+    fn scan_segments(&mut self) -> std::io::Result<()> {
+        let Some(dir) = self.dir() else { return Ok(()) };
+        let mut seqs: Vec<u64> = Vec::new();
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some(seq) = parse_seg_name(name) {
+                seqs.push(seq);
+            }
+        }
+        seqs.sort_unstable();
+        for seq in seqs {
+            let Some(path) = self.seg_path(seq) else { continue };
+            let bytes = std::fs::read(&path)?;
+            let mut pos = 0u64;
+            let mut valid_upto = 0u64;
+            while pos + RECORD_HEADER_LEN <= bytes.len() as u64 {
+                let off = pos as usize;
+                let magic = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+                let len = u32::from_le_bytes(bytes[off + 4..off + 8].try_into().unwrap());
+                let crc = u32::from_le_bytes(bytes[off + 8..off + 12].try_into().unwrap());
+                let height = u64::from_le_bytes(bytes[off + 12..off + 20].try_into().unwrap());
+                let digest: [u8; 32] = bytes[off + 20..off + 52].try_into().unwrap();
+                let end = pos + RECORD_HEADER_LEN + len as u64;
+                if magic != RECORD_MAGIC || end > bytes.len() as u64 {
+                    break;
+                }
+                let payload = &bytes[off + 52..end as usize];
+                let mut crc_input = Vec::with_capacity(8 + 32 + payload.len());
+                crc_input.extend_from_slice(&height.to_le_bytes());
+                crc_input.extend_from_slice(&digest);
+                crc_input.extend_from_slice(payload);
+                if crc32(&crc_input) != crc {
+                    break;
+                }
+                // seg_max_height tracks physical content regardless of the
+                // prune watermark; indexing skips logically-pruned records.
+                let max = self.seg_max_height.entry(seq).or_insert(0);
+                if height > *max {
+                    *max = height;
+                }
+                if height >= self.pruned_below {
+                    if let std::collections::btree_map::Entry::Vacant(slot) = self.index.entry(digest) {
+                        slot.insert(Entry { height, seq, offset: pos });
+                        self.by_height.entry(height).or_insert(digest);
+                    }
+                }
+                valid_upto = end;
+                pos = end;
+            }
+            if valid_upto < bytes.len() as u64 {
+                // Torn or corrupt tail: truncate so future appends don't
+                // build on garbage.
+                let f = std::fs::OpenOptions::new().write(true).open(&path)?;
+                f.set_len(valid_upto)?;
+            }
+            self.cur_seq = seq;
+            self.cur_len = valid_upto;
+        }
+        Ok(())
+    }
+
+    /// Migrate legacy `{hex(digest)}.{height}` loose files into the segment
+    /// log. Idempotent under crash: if the digest is already indexed the
+    /// record was appended in a previous pass, so only the loose file
+    /// needs deleting.
+    fn migrate_legacy(&mut self) -> std::io::Result<()> {
+        let Some(dir) = self.dir() else { return Ok(()) };
+        let dir = dir.clone();
+        let mut legacy: Vec<(u64, [u8; 32], PathBuf)> = Vec::new();
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            if let Some((digest, height)) = parse_legacy_file_name(name) {
+                legacy.push((height, digest, entry.path()));
+            }
+        }
+        // Append in height order so migrated segments stay height-aligned
+        // for clean pruning.
+        legacy.sort_unstable();
+        for (height, digest, path) in legacy {
+            if height < self.pruned_below || self.index.contains_key(&digest) {
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let bytes = std::fs::read(&path)?;
+            if let Ok(payload) = BlockPayload::from_bytes(&bytes) {
+                if payload.digest() == digest {
+                    self.append_record(&payload)?;
+                    self.by_height.entry(height).or_insert(digest);
+                }
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        Ok(())
+    }
+
+    /// Append one framed record, rolling the segment if needed.
+    fn append_record(&mut self, payload: &BlockPayload) -> std::io::Result<()> {
+        let bytes = payload.to_bytes();
+        let record_len = RECORD_HEADER_LEN + bytes.len() as u64;
+        if self.cur_len > 0 && self.cur_len + record_len > SEGMENT_TARGET_SIZE {
+            self.cur_seq += 1;
+            self.cur_len = 0;
+        }
+        let Some(path) = self.seg_path(self.cur_seq) else { return Ok(()) };
+        let digest = payload.digest();
+        let mut crc_input = Vec::with_capacity(8 + 32 + bytes.len());
+        crc_input.extend_from_slice(&payload.height.to_le_bytes());
+        crc_input.extend_from_slice(&digest);
+        crc_input.extend_from_slice(&bytes);
+        let crc = crc32(&crc_input);
+
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+        let offset = self.cur_len;
+        let mut header = Vec::with_capacity(RECORD_HEADER_LEN as usize);
+        header.extend_from_slice(&RECORD_MAGIC.to_le_bytes());
+        header.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        header.extend_from_slice(&crc.to_le_bytes());
+        header.extend_from_slice(&payload.height.to_le_bytes());
+        header.extend_from_slice(&digest);
+        f.write_all(&header)?;
+        f.write_all(&bytes)?;
+        drop(f);
+
+        self.index.insert(digest, Entry { height: payload.height, seq: self.cur_seq, offset });
+        self.cur_len += record_len;
+        let max = self.seg_max_height.entry(self.cur_seq).or_insert(0);
+        if payload.height > *max {
+            *max = payload.height;
+        }
+        Ok(())
     }
 
     pub fn contains(&self, digest: &[u8; 32]) -> bool {
@@ -71,9 +277,35 @@ impl PayloadStore {
     }
 
     pub fn get(&self, digest: &[u8; 32]) -> Option<BlockPayload> {
-        let height = *self.index.get(digest)?;
-        let bytes = std::fs::read(self.path(digest, height)?).ok()?;
-        let payload = BlockPayload::from_bytes(&bytes).ok()?;
+        let entry = self.index.get(digest)?;
+        let path = self.seg_path(entry.seq)?;
+        let mut f = std::fs::File::open(&path).ok()?;
+        f.seek(SeekFrom::Start(entry.offset)).ok()?;
+        let mut header = [0u8; RECORD_HEADER_LEN as usize];
+        f.read_exact(&mut header).ok()?;
+        let magic = u32::from_le_bytes(header[0..4].try_into().unwrap());
+        let len = u32::from_le_bytes(header[4..8].try_into().unwrap());
+        let crc = u32::from_le_bytes(header[8..12].try_into().unwrap());
+        let height = u64::from_le_bytes(header[12..20].try_into().unwrap());
+        let rec_digest: [u8; 32] = header[20..52].try_into().unwrap();
+        if magic != RECORD_MAGIC || rec_digest != *digest {
+            return None;
+        }
+        // Guard against absurd lengths from corruption: a payload record
+        // larger than a full segment cannot be legitimate.
+        if len as u64 > SEGMENT_TARGET_SIZE * 4 {
+            return None;
+        }
+        let mut body = vec![0u8; len as usize];
+        f.read_exact(&mut body).ok()?;
+        let mut crc_input = Vec::with_capacity(8 + 32 + body.len());
+        crc_input.extend_from_slice(&height.to_le_bytes());
+        crc_input.extend_from_slice(&rec_digest);
+        crc_input.extend_from_slice(&body);
+        if crc32(&crc_input) != crc {
+            return None;
+        }
+        let payload = BlockPayload::from_bytes(&body).ok()?;
         (payload.digest() == *digest).then_some(payload)
     }
 
@@ -87,12 +319,12 @@ impl PayloadStore {
         self.by_height.contains_key(&height)
     }
 
-    /// Persist a payload. Write-then-rename so a crash never leaves a torn file.
+    /// Persist a payload.
     ///
     /// Certify-time semantics: `by_height` is first-writer-wins, so a late
     /// certified-but-never-executed fork payload at an already-executed
     /// height cannot redirect the backfill index away from the canonical
-    /// payload (serve-side clobber, 2026-10-11). The fork payload's file
+    /// payload (serve-side clobber, 2026-10-11). The fork payload's record
     /// is still written — digest-keyed fetches are unaffected.
     pub fn put(&mut self, payload: &BlockPayload) -> std::io::Result<()> {
         self.put_with(payload, false)
@@ -109,13 +341,9 @@ impl PayloadStore {
     fn put_with(&mut self, payload: &BlockPayload, canonical: bool) -> std::io::Result<()> {
         let digest = payload.digest();
         if !self.index.contains_key(&digest) {
-            let Some(path) = self.path(&digest, payload.height) else {
-                return Ok(());
-            };
-            let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, payload.to_bytes())?;
-            std::fs::rename(&tmp, &path)?;
-            self.index.insert(digest, payload.height);
+            if self.dir.is_some() {
+                self.append_record(payload)?;
+            }
         }
         if canonical {
             self.by_height.insert(payload.height, digest);
@@ -125,20 +353,48 @@ impl PayloadStore {
         Ok(())
     }
 
-    /// Delete every payload whose height is below `height`.
+    /// Logically drop every payload whose height is below `height`, then
+    /// physically delete every segment whose records are all below the
+    /// horizon. Records in a boundary segment that straddles the horizon
+    /// are dropped from the index but their bytes are reclaimed only when
+    /// the whole segment ages out — bounded dead weight of one segment.
     pub fn prune_below(&mut self, height: u64) {
+        if height > self.pruned_below {
+            self.pruned_below = height;
+            // Persist the watermark before deleting anything so a crash
+            // can never resurrect pruned records from boundary segments.
+            if let Some(wm) = self.watermark_path() {
+                let tmp = wm.with_extension("tmp");
+                if std::fs::write(&tmp, height.to_le_bytes()).is_ok() {
+                    let _ = std::fs::rename(&tmp, &wm);
+                }
+            }
+        }
         let stale: Vec<([u8; 32], u64)> = self
             .index
             .iter()
-            .filter(|(_, h)| **h < height)
-            .map(|(d, h)| (*d, *h))
+            .filter(|(_, e)| e.height < height)
+            .map(|(d, e)| (*d, e.height))
             .collect();
         for (digest, h) in stale {
-            if let Some(path) = self.path(&digest, h) {
-                let _ = std::fs::remove_file(path);
-            }
             self.index.remove(&digest);
             self.by_height.remove(&h);
+        }
+        let dead: Vec<u64> = self
+            .seg_max_height
+            .iter()
+            .filter(|(_, max)| **max < height)
+            .map(|(seq, _)| *seq)
+            .collect();
+        for seq in dead {
+            // Never delete the segment we're still appending to.
+            if seq == self.cur_seq {
+                continue;
+            }
+            if let Some(path) = self.seg_path(seq) {
+                let _ = std::fs::remove_file(path);
+            }
+            self.seg_max_height.remove(&seq);
         }
     }
 
@@ -147,17 +403,50 @@ impl PayloadStore {
     pub fn payloads_above(&self, height: u64) -> Vec<BlockPayload> {
         self.index
             .iter()
-            .filter(|(_, h)| **h > height)
+            .filter(|(_, e)| e.height > height)
             .filter_map(|(d, _)| self.get(d))
             .collect()
     }
 }
 
-fn parse_file_name(name: &str) -> Option<([u8; 32], u64)> {
+fn parse_seg_name(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix("seg-")?;
+    let seq = rest.strip_suffix(".log")?;
+    (seq.len() == 10).then(|| seq.parse().ok())?
+}
+
+fn parse_legacy_file_name(name: &str) -> Option<([u8; 32], u64)> {
+    if name.starts_with("seg-") {
+        return None;
+    }
     let (hex_digest, height) = name.split_once('.')?;
     let height: u64 = height.parse().ok()?;
     let digest: [u8; 32] = hex::decode(hex_digest).ok()?.try_into().ok()?;
     Some((digest, height))
+}
+
+/// CRC32 (IEEE polynomial), table-driven. Used for torn-write detection on
+/// segment records — not a checksum of record content (the payload digest
+/// already does that cryptographically).
+fn crc32(bytes: &[u8]) -> u32 {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let mut t = [0u32; 256];
+        for (i, slot) in t.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+            *slot = c;
+        }
+        t
+    });
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in bytes {
+        crc = table[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
 }
 
 #[cfg(test)]
@@ -270,6 +559,159 @@ mod tests {
         s.put_executed(&canonical).unwrap();
         assert_eq!(s.get_by_height(6), Some(canonical.clone()));
         assert_eq!(s.get(&fork.digest()), Some(fork.clone()));
+        assert_eq!(s.get(&canonical.digest()), Some(canonical.clone()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Many payloads pack into few segments — the rc22 storage win.
+    /// 100 empty-block payloads must fit in ONE segment file instead of
+    /// 100 loose files.
+    #[test]
+    fn payloads_pack_into_segments() {
+        let dir = temp_dir("packing");
+        let mut s = PayloadStore::open(&dir).unwrap();
+        for h in 1..=100u64 {
+            s.put_executed(&payload(h)).unwrap();
+        }
+        drop(s);
+        let files: Vec<_> = std::fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("seg-")))
+            .collect();
+        assert_eq!(files.len(), 1, "100 small payloads should share one segment");
+        let s = PayloadStore::open(&dir).unwrap();
+        for h in 1..=100u64 {
+            assert!(s.get_by_height(h).is_some(), "height {h} must survive reopen");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A torn tail (crash mid-append) truncates cleanly and never costs
+    /// the valid records before it.
+    #[test]
+    fn torn_tail_truncates_on_open() {
+        let dir = temp_dir("torn");
+        let (a, b) = (payload(1), payload(2));
+        {
+            let mut s = PayloadStore::open(&dir).unwrap();
+            s.put(&a).unwrap();
+            s.put(&b).unwrap();
+        }
+        // Corrupt the tail: append garbage bytes to the only segment.
+        let seg = dir.join("seg-0000000000.log");
+        let mut f = std::fs::OpenOptions::new().append(true).open(&seg).unwrap();
+        f.write_all(&[0xAB; 64]).unwrap();
+        drop(f);
+        let s = PayloadStore::open(&dir).unwrap();
+        assert_eq!(s.get(&a.digest()), Some(a.clone()));
+        assert_eq!(s.get(&b.digest()), Some(b.clone()));
+        // Garbage must be gone after truncation.
+        let meta_len = std::fs::metadata(&seg).unwrap().len();
+        let mut s = s;
+        let c = payload(3);
+        s.put(&c).unwrap();
+        drop(s);
+        assert!(std::fs::metadata(&seg).unwrap().len() > meta_len - 64);
+        let s = PayloadStore::open(&dir).unwrap();
+        assert_eq!(s.get(&c.digest()), Some(c.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Legacy one-file-per-payload records migrate into segments on open
+    /// and the loose files disappear.
+    #[test]
+    fn legacy_files_migrate_on_open() {
+        let dir = temp_dir("legacy-migrate");
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (payload(3), payload(4));
+        for p in [&a, &b] {
+            let name = format!("{}.{}", hex::encode(p.digest()), p.height);
+            std::fs::write(dir.join(name), p.to_bytes()).unwrap();
+        }
+        let s = PayloadStore::open(&dir).unwrap();
+        assert_eq!(s.get(&a.digest()), Some(a.clone()));
+        assert_eq!(s.get(&b.digest()), Some(b.clone()));
+        assert_eq!(s.get_by_height(3), Some(a.clone()));
+        // Loose files must be gone; a segment must exist.
+        let names: Vec<String> = std::fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().to_str().map(str::to_owned))
+            .collect();
+        assert!(names.iter().all(|n| n.starts_with("seg-")), "loose files remain: {names:?}");
+        assert!(!names.is_empty());
+        // Migration must be durable across reopen.
+        drop(s);
+        let s = PayloadStore::open(&dir).unwrap();
+        assert_eq!(s.get(&a.digest()), Some(a.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Segments roll when they outgrow the target size, and pruning
+    /// physically deletes fully-dead segments while preserving live ones.
+    #[test]
+    fn segment_roll_and_prune_deletes_dead_segments() {
+        let dir = temp_dir("roll-prune");
+        let mut s = PayloadStore::open(&dir).unwrap();
+        // Big txs force multi-KB payloads so segments roll quickly.
+        let big_tx = vec![0u8; 64 * 1024];
+        for h in 1..=200u64 {
+            let mut p = payload(h);
+            p.txs = vec![big_tx.clone().into()];
+            s.put_executed(&p).unwrap();
+        }
+        let seg_count = std::fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("seg-")))
+            .count();
+        assert!(seg_count >= 3, "200×64KiB payloads must roll segments, got {seg_count}");
+        // Prune below 150: segments holding only heights <150 die.
+        s.prune_below(150);
+        let remaining = std::fs::read_dir(&dir).unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with("seg-")))
+            .count();
+        assert!(remaining < seg_count, "pruning must delete dead segments ({remaining} !< {seg_count})");
+        for h in 150..=200u64 {
+            assert!(s.contains_height(h), "live height {h} lost");
+            assert!(s.get_by_height(h).is_some(), "live payload {h} unreadable");
+        }
+        for h in 1..150u64 {
+            assert!(!s.contains_height(h), "pruned height {h} still indexed");
+        }
+        // Reopen: state must be consistent.
+        drop(s);
+        let s = PayloadStore::open(&dir).unwrap();
+        for h in 150..=200u64 {
+            assert!(s.get_by_height(h).is_some(), "height {h} lost after reopen");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Heights are append-ordered in practice, but certify-time fork
+    /// payloads can arrive out of order — pruning must never delete a
+    /// segment that still holds a live record.
+    #[test]
+    fn prune_never_kills_live_boundary_records() {
+        let dir = temp_dir("boundary");
+        let mut s = PayloadStore::open(&dir).unwrap();
+        // Interleave heights so early segments also carry high heights.
+        for h in [1u64, 1000, 2, 1001, 3, 1002] {
+            s.put_executed(&payload(h)).unwrap();
+        }
+        s.prune_below(1000);
+        assert!(s.get_by_height(1000).is_some());
+        assert!(s.get_by_height(1002).is_some());
+        assert!(!s.contains_height(1));
+        drop(s);
+        let s = PayloadStore::open(&dir).unwrap();
+        assert!(s.get_by_height(1000).is_some());
+        assert!(s.get_by_height(1001).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn crc32_known_vectors() {
+        assert_eq!(crc32(b""), 0);
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
     }
 }

@@ -66,7 +66,7 @@ fn chain_id() -> String {
 /// Fixed account number used by the Layer chain (matches FIXED_ACCOUNT_NUMBER in layer_cosmos).
 const FIXED_ACCOUNT_NUMBER: u64 = 17;
 /// Bech32 prefix for the Layer chain.
-const BECH32_PREFIX: &str = "juno";
+const BECH32_PREFIX: &str = "jclaw";
 /// Gas limit for StoreCode (WASM upload needs generous gas).
 // Must stay under the block gas cap (DEFAULT_BLOCK_GAS = 100_000_000) or the tx is
 // rejected with ExceedsRemainingBlockGas before execution. The dominant cost is
@@ -106,6 +106,8 @@ fn print_usage() {
     eprintln!("  query       Query contract state (SmartContractState)");
     eprintln!("  contracts-by-code  List contract addresses for a code id");
     eprintln!("  code-info   Query CodeInfo for a code id");
+    eprintln!("  respell     Re-encode a bech32 address under another HRP (--address <addr> --hrp <hrp>)");
+    eprintln!("  era         Print juno|jclaw for the chain's bech32 era (--contract <addr>)");
     eprintln!();
     eprintln!("Common flags:");
     eprintln!("  --grpc <host:port>   gRPC server address (default: 127.0.0.1:9090)");
@@ -206,6 +208,10 @@ struct Args {
     count: Option<u64>,
     height: Option<u64>,
     pubkey: Option<String>,
+    accounts: Option<u64>,
+    rates: Option<String>,
+    window_secs: Option<u64>,
+    hrp: Option<String>,
     dump: bool,
 }
 
@@ -237,6 +243,10 @@ fn parse_args() -> Result<Args, String> {
     let mut kind: Option<String> = None;
     let mut count: Option<u64> = None;
     let mut height: Option<u64> = None;
+    let mut hrp: Option<String> = None;
+    let mut accounts: Option<u64> = None;
+    let mut rates: Option<String> = None;
+    let mut window_secs: Option<u64> = None;
     let mut dump = false;
 
     let mut i = 1;
@@ -287,6 +297,10 @@ fn parse_args() -> Result<Args, String> {
             "--address" => {
                 i += 1;
                 address = Some(args.get(i).ok_or("--address requires a value")?.clone());
+            }
+            "--hrp" => {
+                i += 1;
+                hrp = Some(args.get(i).ok_or("--hrp requires a value")?.clone());
             }
             "--to" => {
                 i += 1;
@@ -341,6 +355,21 @@ fn parse_args() -> Result<Args, String> {
                 let s = args.get(i).ok_or("--height requires a value")?;
                 height = Some(s.parse().map_err(|_| format!("invalid --height: {}", s))?);
             }
+            "--accounts" => {
+                i += 1;
+                let s = args.get(i).ok_or("--accounts requires a value")?;
+                accounts = Some(s.parse().map_err(|_| format!("invalid --accounts: {}", s))?);
+            }
+            "--rates" => {
+                i += 1;
+                rates = Some(args.get(i).ok_or("--rates requires a value")?.clone());
+            }
+            "--window-secs" => {
+                i += 1;
+                let s = args.get(i).ok_or("--window-secs requires a value")?;
+                window_secs =
+                    Some(s.parse().map_err(|_| format!("invalid --window-secs: {}", s))?);
+            }
             "--dump" => {
                 dump = true;
             }
@@ -372,6 +401,10 @@ fn parse_args() -> Result<Args, String> {
         kind,
         count,
         pubkey,
+        accounts,
+        rates,
+        window_secs,
+        hrp,
         dump,
     })
 }
@@ -442,8 +475,18 @@ fn cmd_derive_address(pubkey_hex: &str) -> Result<(), Box<dyn std::error::Error>
 /// The transaction is signed with the deterministic deployer key.
 /// Returns the raw serialized tx bytes ready for BroadcastTx.
 fn sign_tx(msg: cosmrs::Any, sequence: u64) -> Vec<u8> {
+    sign_tx_with_key(&deployer_key(), msg, sequence)
+}
+
+/// Same as sign_tx but with an explicit signer — load-gate worker accounts
+/// sign their own txs rather than everything flowing through the deployer.
+fn sign_tx_with_key(
+    key: &cosmrs::crypto::secp256k1::SigningKey,
+    msg: cosmrs::Any,
+    sequence: u64,
+) -> Vec<u8> {
     let chain_id = chain_id().parse().expect("valid chain id");
-    let key = deployer_key();
+    let key = key.clone();
     let pub_key = key.public_key();
 
     let fee_coin = Coin {
@@ -1100,6 +1143,315 @@ async fn cmd_bench(
 }
 
 // ---------------------------------------------------------------------------
+// Subcommand: bench-load — the RC22 load-gate harness
+// ---------------------------------------------------------------------------
+//
+// Answers the chain's load-gate question repeatably: at what offered TPS
+// does inclusion degrade, and does admission shed load gracefully rather
+// than collapse finality? check_tx rejects future sequences, so one account
+// can only ever have ONE tx in flight — real offered load requires many
+// parallel funded accounts, each serially self-paced.
+//
+// Phases:
+//   1. FUND   — K deterministic child keys (sha256-derived, reproducible
+//               across runs) each receive a funding amount from the deployer,
+//               sent serially with commit-wait.
+//   2. RAMP   — for each rate in --rates, K workers run for --window-secs,
+//               each self-sending 1 ujclaw at rate/K with commit-wait
+//               pacing. Worker stats: offered, committed, rejected,
+//               timed-out, per-tx send-to-commit latency.
+//   3. REPORT — per-step machine-parseable line plus the verdict: the
+//               highest rate step holding >=95% inclusion, the load gate.
+
+/// Deterministic child key for load worker `i` — sha256 derivation exactly
+/// like the deployer key, so a harness run is reproducible and accounts
+/// accumulate funds across runs instead of being recreated.
+fn load_child_key(i: u64) -> cosmrs::crypto::secp256k1::SigningKey {
+    let seed = Sha256::digest(format!("junoclaw-loadgate-child-{i}").as_bytes());
+    cosmrs::crypto::secp256k1::SigningKey::from_slice(&seed[..32])
+        .expect("valid secp256k1 key from SHA256 seed")
+}
+
+fn load_child_addr(i: u64) -> String {
+    load_child_key(i)
+        .public_key()
+        .account_id(BECH32_PREFIX)
+        .expect("valid bech32 child address")
+        .to_string()
+}
+
+fn percentile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let idx = ((sorted.len() as f64) * p).ceil() as usize;
+    sorted[idx.min(sorted.len()) - 1]
+}
+
+struct WorkerStats {
+    offered: u64,
+    committed: u64,
+    rejected: u64,
+    timed_out: u64,
+    latencies: Vec<f64>,
+}
+
+/// One load worker: serially self-send at `interval` pacing for the window,
+/// commit-waiting each tx. Returns its stats when the window closes.
+async fn load_worker(
+    channel: Channel,
+    key_bytes: [u8; 32],
+    address: String,
+    mut sequence: u64,
+    interval: std::time::Duration,
+    window: std::time::Duration,
+) -> WorkerStats {
+    let mut stats = WorkerStats {
+        offered: 0,
+        committed: 0,
+        rejected: 0,
+        timed_out: 0,
+        latencies: Vec::new(),
+    };
+    let mut client = TxServiceClient::new(channel)
+        .max_decoding_message_size(10 * 1024 * 1024)
+        .max_encoding_message_size(10 * 1024 * 1024);
+    let deadline = std::time::Instant::now() + window;
+
+    while std::time::Instant::now() < deadline {
+        let send_start = std::time::Instant::now();
+        let msg = MsgSend {
+            from_address: address.clone(),
+            to_address: address.clone(),
+            amount: vec![ProtoCoin {
+                denom: "ujclaw".to_string(),
+                amount: "1".to_string(),
+            }],
+        };
+        let any = cosmrs::Any {
+            type_url: TYPE_URL_MSG_SEND.to_string(),
+            value: msg.encode_to_vec(),
+        };
+        // The cosmrs signer is not Send — construct and drop it inside this
+        // synchronous scope so nothing non-Send is held across an await.
+        let tx_bytes = {
+            let key = cosmrs::crypto::secp256k1::SigningKey::from_slice(&key_bytes)
+                .expect("valid worker key");
+            sign_tx_with_key(&key, any, sequence)
+        };
+        let txhash = tx_hash_hex(&tx_bytes);
+        stats.offered += 1;
+
+        let resp = match client
+            .broadcast_tx(BroadcastTxRequest {
+                tx_bytes,
+                mode: 1,
+            })
+            .await
+        {
+            Ok(r) => r.into_inner().tx_response,
+            Err(_) => {
+                stats.rejected += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                continue;
+            }
+        };
+        let Some(resp) = resp else {
+            stats.rejected += 1;
+            continue;
+        };
+        if resp.code != 0 {
+            // Admission rejection — the shed-load signal itself.
+            stats.rejected += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            continue;
+        }
+
+        // Commit-wait with a 20s ceiling — beyond that the tx is counted
+        // timed out rather than blocking the worker forever.
+        let commit_deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let committed = loop {
+            match client.get_tx(GetTxRequest { hash: txhash.clone() }).await {
+                Ok(r) => break r.into_inner().tx_response.is_some(),
+                Err(s) if s.code() == tonic::Code::NotFound => {
+                    if std::time::Instant::now() >= commit_deadline {
+                        break false;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+                Err(_) => break false,
+            }
+        };
+        if committed {
+            stats.committed += 1;
+            stats
+                .latencies
+                .push(send_start.elapsed().as_secs_f64() * 1000.0);
+        } else {
+            stats.timed_out += 1;
+        }
+        // Either way the sequence may or may not have advanced — pessimistic
+        // increment: if the tx never landed, later check_tx rejections capture
+        // the drift cost in the rejected counter; if it did land we are in sync.
+        sequence += 1;
+
+        // Pace to the target interval: if the commit-wait consumed the whole
+        // interval the worker is saturated and the offered rate sags below
+        // target — exactly the gate signal the harness measures.
+        let elapsed = send_start.elapsed();
+        if elapsed < interval {
+            tokio::time::sleep(interval - elapsed).await;
+        }
+    }
+    stats
+}
+
+async fn cmd_bench_load(
+    grpc_addr: &str,
+    accounts: u64,
+    rates_csv: &str,
+    window_secs: u64,
+    fund_amount: u128,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let rates: Vec<f64> = rates_csv
+        .split(',')
+        .map(|s| {
+            s.trim()
+                .parse::<f64>()
+                .map_err(|_| format!("invalid rate in --rates: {s}"))
+        })
+        .collect::<Result<_, _>>()?;
+    if rates.is_empty() || accounts == 0 {
+        return Err("--rates must be non-empty and --accounts > 0".into());
+    }
+
+    eprintln!(
+        "load-gate: accounts={accounts} rates={rates_csv} window={window_secs}s fund={fund_amount}"
+    );
+
+    // ---- phase 1: fund the children (serial, commit-waiting) ----
+    let deployer = deployer_address().to_string();
+    let mut deployer_seq = query_account_sequence(grpc_addr, &deployer).await?;
+    let channel = connect(grpc_addr).await?;
+    {
+        let mut client = TxServiceClient::new(channel.clone())
+            .max_decoding_message_size(10 * 1024 * 1024)
+            .max_encoding_message_size(10 * 1024 * 1024);
+        for i in 0..accounts {
+            let msg = MsgSend {
+                from_address: deployer.clone(),
+                to_address: load_child_addr(i),
+                amount: vec![ProtoCoin {
+                    denom: "ujclaw".to_string(),
+                    amount: fund_amount.to_string(),
+                }],
+            };
+            let any = cosmrs::Any {
+                type_url: TYPE_URL_MSG_SEND.to_string(),
+                value: msg.encode_to_vec(),
+            };
+            let tx_bytes = sign_tx(any, deployer_seq);
+            let txhash = tx_hash_hex(&tx_bytes);
+            let resp = client
+                .broadcast_tx(BroadcastTxRequest {
+                    tx_bytes,
+                    mode: 1,
+                })
+                .await?
+                .into_inner()
+                .tx_response
+                .ok_or("fund broadcast: no tx_response")?;
+            if resp.code != 0 {
+                return Err(format!(
+                    "fund tx for child {i} rejected: code={} log={}",
+                    resp.code, resp.raw_log
+                )
+                .into());
+            }
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            loop {
+                match client.get_tx(GetTxRequest { hash: txhash.clone() }).await {
+                    Ok(_) => break,
+                    Err(s) if s.code() == tonic::Code::NotFound => {
+                        if std::time::Instant::now() >= deadline {
+                            return Err(format!("fund tx for child {i} not committed in 30s").into());
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    }
+                    Err(s) => return Err(s.into()),
+                }
+            }
+            deployer_seq += 1;
+            eprintln!("load-gate: funded child {i} ({})", load_child_addr(i));
+        }
+    }
+
+    // ---- phase 2+3: ramp + report ----
+    let window = std::time::Duration::from_secs(window_secs);
+    let mut best_gate: f64 = 0.0;
+    for rate in &rates {
+        let per_worker = rate / accounts as f64;
+        let interval = std::time::Duration::from_secs_f64(1.0 / per_worker);
+
+        // Resolve worker sequences fresh at each step — rejects/timeouts in
+        // the previous step may have drifted them.
+        let mut handles = Vec::new();
+        for i in 0..accounts {
+            let addr = load_child_addr(i);
+            let seq = match query_account_sequence(grpc_addr, &addr).await {
+                Ok(s) => s,
+                Err(_) => 0,
+            };
+            // The child key IS its sha256 seed — derive the bytes directly
+            // (same derivation as load_child_key) rather than extracting.
+            let key_bytes: [u8; 32] =
+                Sha256::digest(format!("junoclaw-loadgate-child-{i}").as_bytes()).into();
+            let ch = channel.clone();
+            handles.push(tokio::spawn(load_worker(ch, key_bytes, addr, seq, interval, window)));
+        }
+
+        let mut offered = 0u64;
+        let mut committed = 0u64;
+        let mut rejected = 0u64;
+        let mut timed_out = 0u64;
+        let mut latencies: Vec<f64> = Vec::new();
+        for h in handles {
+            let s = h.await?;
+            offered += s.offered;
+            committed += s.committed;
+            rejected += s.rejected;
+            timed_out += s.timed_out;
+            latencies.extend(s.latencies);
+        }
+        latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+        let inclusion = if offered > 0 {
+            committed as f64 / offered as f64 * 100.0
+        } else {
+            0.0
+        };
+        let achieved = committed as f64 / window_secs as f64;
+        println!(
+            "STEP rate={rate:.0} offered={offered} committed={committed} rejected={rejected} \
+             timeouts={timed_out} inclusion={inclusion:.1}% achieved_tps={achieved:.1} \
+             p50ms={:.0} p95ms={:.0} p99ms={:.0} maxms={:.0}",
+            percentile(&latencies, 0.50),
+            percentile(&latencies, 0.95),
+            percentile(&latencies, 0.99),
+            latencies.last().copied().unwrap_or(0.0),
+        );
+        if inclusion >= 95.0 {
+            best_gate = best_gate.max(*rate);
+        }
+    }
+    println!(
+        "LOAD-GATE verdict: sustained inclusion >=95% up to {best_gate:.0} tx/s offered \
+         (accounts={accounts}, window={window_secs}s)"
+    );
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Subcommand: simulate — dry-run a MsgSend (cosmos.tx.v1beta1.Service/Simulate)
 // ---------------------------------------------------------------------------
 
@@ -1302,12 +1654,21 @@ async fn cmd_block(
 // Subcommand: query (SmartContractState)
 // ---------------------------------------------------------------------------
 
-async fn cmd_query_smart(
+/// Re-encode a bech32 address under a different HRP, preserving the
+/// account bytes (checksum recomputed by the encoder). Used for the
+/// juno1 -> jclaw1 cutover: the same account, a different spelling.
+fn respell_addr(addr: &str, hrp: &str) -> Result<String, Box<dyn std::error::Error>> {
+    use std::str::FromStr;
+    let parsed = AccountId::from_str(addr)?;
+    let out = AccountId::new(hrp, &parsed.to_bytes())?;
+    Ok(out.to_string())
+}
+
+async fn query_smart_raw(
     grpc_addr: &str,
     contract: &str,
     query_msg: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    eprintln!("[debug] query_data bytes ({}): {:?}", query_msg.len(), query_msg);
+) -> Result<String, Box<dyn std::error::Error>> {
     let req = QuerySmartContractStateRequest {
         address: contract.to_string(),
         query_data: query_msg.as_bytes().to_vec(),
@@ -1327,9 +1688,43 @@ async fn cmd_query_smart(
     let response = grpc_client.unary(Request::new(req), path, codec).await?;
 
     let result = response.into_inner();
-    let data_str = String::from_utf8_lossy(&result.data);
-    println!("SmartContractState result: {}", data_str);
+    Ok(String::from_utf8_lossy(&result.data).to_string())
+}
 
+async fn cmd_query_smart(
+    grpc_addr: &str,
+    contract: &str,
+    query_msg: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    eprintln!("[debug] query_data bytes ({}): {:?}", query_msg.len(), query_msg);
+    let data_str = query_smart_raw(grpc_addr, contract, query_msg).await?;
+    println!("SmartContractState result: {}", data_str);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Subcommands: respell / era (bech32 cutover helpers, rc21)
+// ---------------------------------------------------------------------------
+
+/// `respell --address <bech32> --hrp <hrp>` — print the same account
+/// under the requested HRP. Idempotent for an already-matching prefix.
+fn cmd_respell(addr: &str, hrp: &str) -> Result<(), Box<dyn std::error::Error>> {
+    println!("{}", respell_addr(addr, hrp)?);
+    Ok(())
+}
+
+/// `era --contract <addr> [--grpc host]` — print "jclaw" if the chain
+/// accepts the jclaw1 spelling of the given contract (post-cutover),
+/// "juno" otherwise. Deterministic era probe for the endorser kit:
+/// pre-cutover the app rejects a jclaw1 contract address on parse;
+/// post-cutover the smart query executes normally.
+async fn cmd_era(grpc_addr: &str, contract: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let jclaw = respell_addr(contract, "jclaw")?;
+    let msg = r#"{"list_attestations":{"status":"pending","limit":1}}"#;
+    match query_smart_raw(grpc_addr, &jclaw, msg).await {
+        Ok(data) if data.contains("attestations") => println!("jclaw"),
+        _ => println!("juno"),
+    }
     Ok(())
 }
 
@@ -1519,6 +1914,24 @@ async fn main() {
             let msg = if args.msg.is_empty() { "{}".to_string() } else { args.msg };
             cmd_query_smart(&args.grpc, &contract, &msg).await
         }
+        "respell" => {
+            let address = args.address.unwrap_or_else(|| {
+                eprintln!("Error: --address is required for respell");
+                std::process::exit(1);
+            });
+            let hrp = args.hrp.unwrap_or_else(|| {
+                eprintln!("Error: --hrp is required for respell");
+                std::process::exit(1);
+            });
+            cmd_respell(&address, &hrp)
+        }
+        "era" => {
+            let contract = args.contract.unwrap_or_else(|| {
+                eprintln!("Error: --contract is required for era");
+                std::process::exit(1);
+            });
+            cmd_era(&args.grpc, &contract).await
+        }
         "contracts-by-code" => {
             let code_id = args.code_id.unwrap_or_else(|| {
                 eprintln!("Error: --code-id is required for contracts-by-code");
@@ -1605,6 +2018,23 @@ async fn main() {
                 args.contract,
                 args.to,
                 amount,
+            )
+            .await
+        }
+        "bench-load" => {
+            cmd_bench_load(
+                &args.grpc,
+                args.accounts.unwrap_or(16),
+                args.rates.as_deref().unwrap_or("5,10,20,40"),
+                args.window_secs.unwrap_or(30),
+                args.amount
+                    .as_deref()
+                    .unwrap_or("1000000000")
+                    .parse()
+                    .unwrap_or_else(|_| {
+                        eprintln!("Error: invalid --amount for fund");
+                        std::process::exit(1);
+                    }),
             )
             .await
         }

@@ -31,7 +31,7 @@ use prometheus_client::metrics::{
 };
 use rand_core::CryptoRngCore;
 use std::{collections::BTreeMap, sync::Arc};
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 
 /// Tracks the current view, its leader, and whether the voter has
 /// already been told to timeout this view.
@@ -263,6 +263,21 @@ impl<
                             if am_leader {
                                 None
                             } else {
+                                // RC22 inactivity forensics: record how stale
+                                // the leader's last observed activity was when
+                                // the inactivity fast-nullify fired, so late
+                                // delivery can be told apart from no delivery.
+                                let last_active = work
+                                    .iter()
+                                    .rev()
+                                    .find(|(_, round)| round.is_active(leader))
+                                    .map(|(view, _)| *view);
+                                info!(
+                                    current_view = %current.view,
+                                    leader = %leader.get(),
+                                    last_active_view = ?last_active,
+                                    "inactivity nullify fired"
+                                );
                                 Some(TimeoutReason::Inactivity)
                             }
                         } else {

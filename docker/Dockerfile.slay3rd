@@ -73,8 +73,9 @@ COPY dummy.rs /myapp/packages/proto/src/lib.rs
 COPY dummy.rs /myapp/packages/proto/examples/sync_test.rs
 COPY packages/std/Cargo.toml /myapp/packages/std/Cargo.toml
 COPY dummy.rs /myapp/packages/std/src/lib.rs
-COPY packages/junoclaw-mayo-verify/Cargo.toml /myapp/packages/junoclaw-mayo-verify/Cargo.toml
-COPY dummy.rs /myapp/packages/junoclaw-mayo-verify/src/lib.rs
+# Real sources, not a dummy: cosmwasm-vm (copied real above) has a hard
+# path dep on this crate — a stub lib breaks the dep-cache build.
+COPY packages/junoclaw-mayo-verify /myapp/packages/junoclaw-mayo-verify
 COPY packages/storage/Cargo.toml /myapp/packages/storage/Cargo.toml
 COPY dummy.rs /myapp/packages/storage/src/lib.rs
 COPY tools/tx-sender/Cargo.toml /myapp/tools/tx-sender/Cargo.toml

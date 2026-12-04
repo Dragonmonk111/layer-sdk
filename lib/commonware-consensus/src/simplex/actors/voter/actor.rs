@@ -264,8 +264,62 @@ impl<
         };
         self.outbound_messages.get_or_create(metric).inc();
 
+        // Capture notarize context before the vote is moved into the sender.
+        let notarize = match &vote {
+            Vote::Notarize(n) => {
+                let leader = self
+                    .state
+                    .leader_index(n.view())
+                    .is_some_and(|idx| self.state.is_me(idx));
+                Some((n.view(), n.proposal.payload, leader))
+            }
+            _ => None,
+        };
+
         // Broadcast vote
-        sender.send(Recipients::All, vote, true).await.unwrap();
+        let start = self.context.current();
+        let result = sender.send(Recipients::All, vote, true).await;
+
+        // Post-send trace: the leader's proposal rides on its notarize vote, so
+        // this is the sender-side counterpart to receiver admission logs.
+        if let Some((view, payload, leader)) = notarize {
+            let send_ms = self
+                .context
+                .current()
+                .duration_since(start)
+                .unwrap_or_default()
+                .as_millis();
+            match &result {
+                Ok(recipients) => {
+                    if leader {
+                        info!(
+                            view = %view,
+                            ?payload,
+                            send_ms,
+                            recipients = recipients.len(),
+                            reached = ?recipients,
+                            "notarize sent"
+                        );
+                    } else {
+                        debug!(
+                            view = %view,
+                            ?payload,
+                            send_ms,
+                            recipients = recipients.len(),
+                            "notarize sent"
+                        );
+                    }
+                }
+                Err(error) => warn!(
+                    view = %view,
+                    ?payload,
+                    send_ms,
+                    ?error,
+                    "notarize send failed"
+                ),
+            }
+        }
+        result.unwrap();
     }
 
     /// Send a certificate to every peer.
@@ -477,10 +531,34 @@ impl<
 
         // Inform the batcher so it can aggregate our vote with others.
         batcher.constructed(Vote::Notarize(notarize.clone())).await;
+        // Time the journal append+sync: the notarize is not broadcast until
+        // this completes, so a slow flush delays the leader's proposal. With
+        // the post-send trace this brackets build -> journal -> send.
+        let journal_start = self.context.current();
         // Record the vote locally before sharing it.
         self.handle_notarize(notarize.clone()).await;
         // Keep the vote durable for crash recovery.
         self.sync_journal(view).await;
+        let journal_ms = self
+            .context
+            .current()
+            .duration_since(journal_start)
+            .unwrap_or_default()
+            .as_millis();
+        if self
+            .state
+            .leader_index(view)
+            .is_some_and(|idx| self.state.is_me(idx))
+        {
+            info!(
+                view = %view,
+                payload = ?notarize.proposal.payload,
+                journal_ms,
+                "notarize journaled"
+            );
+        } else {
+            debug!(view = %view, journal_ms, "notarize journaled");
+        }
 
         // Broadcast the notarize vote
         debug!(
@@ -994,6 +1072,16 @@ impl<
                         view = proposal.view();
                         if !self.state.is_interesting(view, false) {
                             trace!(%view, "proposal is not interesting");
+                            // RC22 admission forensics: a current-or-future
+                            // proposal being discarded is diagnostic (older
+                            // proposals are routine catch-up noise).
+                            if view >= self.state.current_view() {
+                                info!(
+                                    %view,
+                                    current_view = %self.state.current_view(),
+                                    "admission outcome: not_interesting"
+                                );
+                            }
                             continue;
                         }
                         trace!(%view, "received proposal");

@@ -7,7 +7,7 @@ param(
 
 $ErrorActionPreference = 'Continue'
 $TX = '.\target\release\tx-sender.exe'
-$D = 'juno1dz875zg8p78anpjv3f0qt4gu5a3awpjfhtw992'
+$D = 'jclaw1dz875zg8p78anpjv3f0qt4gu5a3awpjf7vhqpx'
 $MsgDir = Join-Path $env:TEMP 'agent-stack-msgs'
 New-Item -ItemType Directory -Force -Path $MsgDir | Out-Null
 
@@ -36,7 +36,7 @@ function Max-CodeId {
 function Contracts-Of {
     param([int]$CodeId)
     $o = Run-Tx @('contracts-by-code', '--code-id', "$CodeId")
-    return @([regex]::Matches($o, 'juno1[a-z0-9]{38,70}') | ForEach-Object { $_.Value } | Select-Object -Unique)
+    return @([regex]::Matches($o, '(?:jclaw|junoclaw|juno)1[a-z0-9]{38,70}') | ForEach-Object { $_.Value } | Select-Object -Unique)
 }
 
 function Wait-Until {

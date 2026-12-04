@@ -25,7 +25,7 @@ use std::{
     sync::atomic::AtomicI64,
     time::{Duration, SystemTime},
 };
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 /// The view number of the genesis block.
 const GENESIS_VIEW: View = View::zero();
@@ -261,6 +261,8 @@ impl<E: Clock + CryptoRngCore + Metrics, S: Scheme<D>, L: ElectorConfig<S>, D: D
             return None;
         }
         let is_retry = self.create_round(view).construct_nullify()?;
+        let now = self.context.current();
+        self.create_round(view).note_nullified(now);
         if !timeout && is_retry {
             return None;
         }
@@ -553,6 +555,22 @@ impl<E: Clock + CryptoRngCore + Metrics, S: Scheme<D>, L: ElectorConfig<S>, D: D
                         ?err,
                         "proposal exists but ancestry is not yet certified"
                     );
+                    // RC22 admission forensics: record the blocking parent
+                    // view once per round so a stalled proposal can be told
+                    // apart from a missing one at info level.
+                    let first = self
+                        .views
+                        .get_mut(&view)
+                        .map(|round| round.note_ancestry_wait())
+                        .unwrap_or(false);
+                    if first {
+                        info!(
+                            %view,
+                            parent_view = %proposal.parent,
+                            error = %err,
+                            "admission outcome: ancestry wait"
+                        );
+                    }
                 }
                 return None;
             }

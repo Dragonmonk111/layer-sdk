@@ -1344,6 +1344,13 @@ impl<T: PersistentStorage + Send + Sync + 'static, P: PublicKey> LayerNode<T, P>
                 {
                     let mut app = self.app.write().await;
                     for resp in &responses {
+                        // Keep-first: a re-included tx (mempool peeks without
+                        // removing, so committed txs can re-enter proposals)
+                        // must not clobber the original execution record.
+                        let key = crate::tx_index::normalize(&resp.txhash);
+                        if app.get_tx_response(&key).is_some() {
+                            continue;
+                        }
                         let encoded = prost::Message::encode_to_vec(resp);
                         if let Err(e) = app.set_tx_response(&resp.txhash, &encoded) {
                             tracing::warn!(txhash = %resp.txhash, error = %e, "Failed to persist tx response");
@@ -1351,7 +1358,9 @@ impl<T: PersistentStorage + Send + Sync + 'static, P: PublicKey> LayerNode<T, P>
                     }
                 }
                 for resp in responses {
-                    self.tx_index.insert(resp);
+                    if self.tx_index.get(&resp.txhash).is_none() {
+                        self.tx_index.insert(resp);
+                    }
                 }
 
                 if let Err(e) = self.store.lock().unwrap_or_else(|e| e.into_inner()).put_executed(&payload) {
@@ -1512,9 +1521,33 @@ where
 
             // Peek, don't drain: txs leave the pool only once a block
             // containing them is executed, so a skipped proposal loses nothing.
-            let raw_txs = {
+            let peeked = {
                 let pool = node.mempool.lock().await;
                 pool.peek_batch(MAX_BLOCK_TXS, MAX_BLOCK_TX_BYTES)
+            };
+            // rc21: never re-include a tx that already has an execution
+            // record — mempool peeks don't remove, so committed txs can
+            // resurface in later proposals and replayed inclusion used to
+            // overwrite the canonical receipt.
+            let raw_txs = {
+                let app = node.app.read().await;
+                let before = peeked.len();
+                let kept: Vec<_> = peeked
+                    .into_iter()
+                    .filter(|raw| {
+                        app.get_tx_response(&crate::tx_index::tx_hash_hex(raw))
+                            .is_none()
+                    })
+                    .collect();
+                let dropped = before - kept.len();
+                if dropped > 0 {
+                    tracing::info!(
+                        dropped = dropped,
+                        height = height,
+                        "propose: dropped already-executed txs (receipt exists)"
+                    );
+                }
+                kept
             };
 
             let total_tx_bytes: usize = raw_txs.iter().map(|t| t.len()).sum();
@@ -2983,6 +3016,7 @@ mod tests {
     #[test]
     fn test_execute_block_with_real_txs() {
         let _guard = APP_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        layer_std::set_jclaw_mode(true);
 
         let chain_id = "junoclaw-1";
 

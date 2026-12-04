@@ -62,7 +62,9 @@ use layer_std::{MayoVariant, PubKey, HYBRID_PUBKEY_TYPE_URL};
 const TYPE_URL_MSG_SEND: &str = "/cosmos.bank.v1beta1.MsgSend";
 /// Fixed account number used by the chain (matches FIXED_ACCOUNT_NUMBER in layer_cosmos).
 const FIXED_ACCOUNT_NUMBER: u64 = 17;
-const BECH32_PREFIX: &str = "juno";
+const BECH32_PREFIX: &str = "jclaw";
+/// Legacy HRPs accepted during the juno → jclaw cutover.
+const LEGACY_BECH32_PREFIXES: [&str; 2] = ["juno", "junoclaw"];
 const FEE_DENOM: &str = "ujclaw";
 const FEE_AMOUNT: u128 = 100_000;
 const GAS_LIMIT: u64 = 200_000; // bank send only — no wasm
@@ -458,15 +460,19 @@ async fn drip(
         (code, Json(serde_json::json!({"error": msg})))
     };
 
-    // Validate: proper juno1 bech32 address.
+    // Validate: proper jclaw1 bech32 address (legacy juno1 also accepted).
     let account = AccountId::from_str(req.address.trim())
         .map_err(|_| bad(axum::http::StatusCode::BAD_REQUEST, "invalid bech32 address"))?;
-    if account.prefix() != BECH32_PREFIX {
+    let prefix = account.prefix();
+    if prefix != BECH32_PREFIX && !LEGACY_BECH32_PREFIXES.contains(&prefix) {
         return Err(bad(
             axum::http::StatusCode::BAD_REQUEST,
-            "address must use the juno prefix",
+            "address must use the jclaw prefix",
         ));
     }
+    // Rate-limit key = the decoded account bytes — a juno1/jclaw1
+    // respelling of the same account must not bypass the cooldown.
+    let addr_key = hex::encode(account.to_bytes());
 
     let ip = client_ip(&headers, &peer);
     let now = Instant::now();
@@ -484,7 +490,7 @@ async fn drip(
                 "daily faucet cap reached — try again tomorrow",
             ));
         }
-        if let Some(t) = rl.per_address.get(&req.address) {
+        if let Some(t) = rl.per_address.get(&addr_key) {
             if now.duration_since(*t) < st.addr_cooldown {
                 return Err(bad(
                     axum::http::StatusCode::TOO_MANY_REQUESTS,
@@ -616,7 +622,7 @@ async fn drip(
     st.sequence.fetch_add(1, Ordering::Relaxed);
     {
         let mut rl = st.limits.lock().unwrap_or_else(|e| e.into_inner());
-        rl.per_address.insert(req.address.clone(), now);
+        rl.per_address.insert(addr_key.clone(), now);
         rl.per_ip.insert(ip, now);
         rl.drips_today += 1;
     }

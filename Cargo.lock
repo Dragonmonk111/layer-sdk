@@ -1615,6 +1615,7 @@ dependencies = [
  "crc32fast",
  "derivative",
  "hex",
+ "junoclaw-mayo-verify",
  "rand_core 0.6.4",
  "schemars",
  "serde",
@@ -1708,6 +1709,15 @@ checksum = "9b1bcc0dc7dfae599d84ad0b1a55f80cde8af3725da8313b528da95ef783e338"
 dependencies = [
  "cast",
  "itertools 0.13.0",
+]
+
+[[package]]
+name = "crossbeam-channel"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "98b0cc327b5bc766e7fda9c9260cc0fa81b43a8e240440422dff70788e3f9ef1"
+dependencies = [
+ "crossbeam-utils",
 ]
 
 [[package]]
@@ -3280,6 +3290,7 @@ name = "layer-app"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "bech32 0.9.1",
  "bytes",
  "cosmos-sdk-proto 0.18.0",
  "cosmwasm-schema",
@@ -3303,6 +3314,7 @@ dependencies = [
  "tc-echo",
  "thiserror 1.0.64",
  "tracing",
+ "zstd",
 ]
 
 [[package]]
@@ -5188,7 +5200,9 @@ dependencies = [
  "tonic-reflection",
  "tower-service",
  "tracing",
+ "tracing-appender",
  "tracing-subscriber",
+ "zstd",
 ]
 
 [[package]]
@@ -5308,6 +5322,12 @@ name = "subtle-ng"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "734676eb262c623cec13c3155096e08d1f8f29adce39ba17948b18dad1e54142"
+
+[[package]]
+name = "symlink"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7973cce6668464ea31f176d85b13c7ab3bba2cb3b77a2ed26abd7801688010a"
 
 [[package]]
 name = "syn"
@@ -5539,6 +5559,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5dfd88e563464686c916c7e46e623e520ddc6d79fa6641390f2e3fa86e83e885"
 dependencies = [
  "deranged",
+ "itoa",
  "num-conv",
  "powerfmt",
  "serde",
@@ -5919,6 +5940,19 @@ dependencies = [
  "pin-project-lite",
  "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-appender"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "050686193eb999b4bb3bc2acfa891a13da00f79734704c4b8b4ef1a10b368a3c"
+dependencies = [
+ "crossbeam-channel",
+ "symlink",
+ "thiserror 2.0.18",
+ "time",
+ "tracing-subscriber",
 ]
 
 [[package]]

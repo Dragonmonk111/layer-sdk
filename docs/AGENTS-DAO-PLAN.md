@@ -64,6 +64,15 @@ grading feeds the proposal, humans ratify it.
 
 ## 3. bech32 prefix — `juno1…` → `jclaw1…` (before G5)
 
+> **Status (2026-11-28): SHIPPED in rc21.** Canonical encode is now
+> `jclaw` (`packages/std/src/account_id.rs` `BECH32_PREFIX`); decode
+> accepts `jclaw` + legacy `juno`/`junoclaw`
+> (`LEGACY_BECH32_PREFIXES`), so stored `juno1…` strings and old
+> client input keep resolving — same AccountId bytes. Tools flipped:
+> tx-sender, jc-faucet (accepts both), bls-relayer. Remaining window
+> work: redeploy/migrate contracts holding `juno1` strings for
+> Addr-equality checks (DAO stack, court, seat contracts).
+
 Currently `LAYER_BECH32 = "juno"` — a display + derivation constant.
 The underlying 20-byte address hash is unchanged; the string changes.
 

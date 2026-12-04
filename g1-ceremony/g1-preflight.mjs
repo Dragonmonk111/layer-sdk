@@ -76,7 +76,7 @@ check('genesis.json present', existsSync(gpath));
 if (existsSync(gpath)) {
   const g = JSON.parse(readFileSync(gpath, 'utf8'));
   const holders = (g.bank ?? []).map((b) => b.address);
-  const devnet = ['juno1dz875zg8p78anpjv3f0qt4gu5a3awpjfhtw992'];
+  const devnet = ['juno1dz875zg8p78anpjv3f0qt4gu5a3awpjfhtw992', 'jclaw1dz875zg8p78anpjv3f0qt4gu5a3awpjf7vhqpx'];
   check('genesis does not fund known devnet account', !holders.some((h) => devnet.includes(h)));
   check('genesis DAO account matches _secrets address',
     existsSync(join(here, '_secrets', 'g1-dao-account.txt')) &&

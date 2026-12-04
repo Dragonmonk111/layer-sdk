@@ -84,6 +84,13 @@ pub struct NodeConfig {
     /// Time to wait for certification progress in a view before attempting to skip.
     pub certification_timeout_ms: u64,
 
+    /// Inactivity window in views before a leader is fast-nullified. Defaults
+    /// to 5 (upstream default). At ~150ms views that is ~750ms, so a longer
+    /// window is the canary variable for late-discard leader stalls; leave
+    /// unset to keep fleet behaviour unchanged.
+    #[serde(default = "default_inactivity_timeout_views")]
+    pub inactivity_timeout_views: u64,
+
     /// Validator-local minimum gas price, as `<decimal><denom>` (e.g.
     /// "0.001ujclaw"). Enforced as a mempool admission filter in `check_tx`
     /// only — NOT a consensus rule, so validators may differ safely. Prevents
@@ -97,6 +104,13 @@ pub struct NodeConfig {
     /// silently falls back to genesis.
     #[serde(default)]
     pub state_sync: Option<StateSyncConfig>,
+
+    /// Managed log files (rc22). Unset = stdout only, the historical
+    /// behavior — operators redirect stdout into unbounded files by hand
+    /// (the 3 GB/hr log flood Fern had to hand-kill). When set, the node
+    /// owns rotation and retention itself; stdout stays live alongside.
+    #[serde(default)]
+    pub log: Option<LogConfig>,
 
     /// Hybrid consensus certificates (docs/PQ_PROTOCOL_AUTH.md Phase 2a).
     /// When true, consensus votes carry BLS + MAYO2 signatures and
@@ -141,6 +155,12 @@ pub struct NodeConfig {
     /// Heights retained when `pruning = "custom"`. Ignored otherwise.
     #[serde(default)]
     pub pruning_keep_heights: Option<u64>,
+
+    /// Run the gRPC server on its own runtime with this many threads.
+    /// Contract queries execute synchronously, so on the shared runtime
+    /// they compete with consensus for its worker threads. Unset = shared.
+    #[serde(default)]
+    pub query_threads: Option<usize>,
 
     /// Coordinated set-change restart anchor (docs/R9_SET_CHANGE_RUNBOOK.md).
     /// When the consensus journal is wiped for a validator-set change, every
@@ -201,8 +221,52 @@ pub struct FinalityBackfillConfig {
     pub dry_run: bool,
 }
 
+fn default_inactivity_timeout_views() -> u64 {
+    5
+}
+
 fn default_backfill_enabled() -> bool {
     true
+}
+
+/// Managed log-file parameters (rc22). Example:
+///
+/// ```toml
+/// [log]
+/// dir = "logs"          # relative paths resolve under data_dir
+/// rotation = "daily"    # daily | hourly | never (default daily)
+/// max_files = 7         # rotated files retained (default 7)
+/// ```
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogConfig {
+    /// Directory for managed log files. Relative paths resolve under
+    /// `data_dir`. Files are named `slay3rd.log.<date>` by the rolling
+    /// appender.
+    pub dir: String,
+    /// Rotation cadence: "daily" (default), "hourly", or "never".
+    #[serde(default = "default_log_rotation")]
+    pub rotation: String,
+    /// Number of rotated files to retain; older files are deleted by the
+    /// appender. Default 7 — a week of daily logs.
+    #[serde(default = "default_log_max_files")]
+    pub max_files: usize,
+    /// zstd-compress rotated files once they fall quiet (RC22 archive
+    /// compression). Measured ~3x on live logs; the active file is
+    /// never touched. Default true.
+    #[serde(default = "default_log_compress_rotated")]
+    pub compress_rotated: bool,
+}
+
+fn default_log_compress_rotated() -> bool {
+    true
+}
+
+fn default_log_rotation() -> String {
+    "daily".to_string()
+}
+
+fn default_log_max_files() -> usize {
+    7
 }
 
 /// State-sync bootstrap parameters (docs/STATE_SYNC.md §4).
@@ -302,13 +366,16 @@ impl Default for NodeConfig {
             mempool_max_pending: 10_000,
             leader_timeout_ms: 3_000,
             certification_timeout_ms: 5_000,
+            inactivity_timeout_views: 5,
             min_gas_price: default_min_gas_price(),
             state_sync: None,
+            log: None,
             hybrid_consensus: false,
             fault_inject: None,
             insecure_devnet: false,
             pruning: default_pruning(),
             pruning_keep_heights: None,
+            query_threads: None,
             restart_anchor: None,
             finality_backfill: None,
             observer: None,
@@ -431,13 +498,16 @@ mod tests {
             mempool_max_pending: 5_000,
             leader_timeout_ms: 1_000,
             certification_timeout_ms: 2_000,
+            inactivity_timeout_views: 5,
             min_gas_price: default_min_gas_price(),
             state_sync: None,
+            log: None,
             hybrid_consensus: false,
             fault_inject: None,
             insecure_devnet: false,
             pruning: default_pruning(),
             pruning_keep_heights: None,
+            query_threads: None,
             restart_anchor: None,
             finality_backfill: None,
             observer: None,

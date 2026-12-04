@@ -1,5 +1,6 @@
 use std::fmt::{Debug, Display, Formatter};
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::cosmwasm_schema::serde;
 use bech32::{self, Error as Bech32Error, FromBase32, ToBase32, Variant};
@@ -7,7 +8,54 @@ use cosmwasm_std::{Addr, StdResult};
 use cw_storage_plus::{Key, KeyDeserialize, Prefixer, PrimaryKey};
 use thiserror::Error;
 
-pub const BECH32_PREFIX: &str = "juno";
+pub const BECH32_PREFIX: &str = "jclaw";
+
+/// Legacy prefixes accepted on decode during the juno → jclaw cutover.
+/// Encoding is always `BECH32_PREFIX`; these exist so stored `juno1…`
+/// strings (genesis params, contract admin/member fields) and old
+/// client input keep parsing until migration completes.
+pub const LEGACY_BECH32_PREFIXES: [&str; 2] = ["juno", "junoclaw"];
+
+/// The pre-cutover HRP: the ONLY one a mixed rc20/rc21 fleet may
+/// encode/decode until the cutover height executes.
+const LEGACY_PRIMARY_HRP: &str = "juno";
+
+static JCLAW_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Activate the `jclaw` era: `Display` encodes `jclaw1` and `parse_string`
+/// accepts all three HRPs. Until activated, semantics are byte-identical
+/// to rc20 (`juno` only) — which is what lets an rc21 binary coexist in a
+/// mixed fleet without forking: a `jclaw1`-spelled tx or a contract that
+/// renders `env.contract.address` MUST produce the rc20 result until the
+/// cutover block. The app flips this at `BECH32_REENCODE_HEIGHT`, when
+/// loading state that carries the migration marker, or at genesis of a
+/// post-cutover chain. Tooling that always wants `jclaw` calls this at
+/// startup.
+pub fn set_jclaw_mode(active: bool) {
+    JCLAW_MODE.store(active, Ordering::Relaxed);
+}
+
+pub fn jclaw_mode() -> bool {
+    JCLAW_MODE.load(Ordering::Relaxed)
+}
+
+/// The HRP `Display` encodes with under the current mode.
+pub fn active_hrp() -> &'static str {
+    if jclaw_mode() {
+        BECH32_PREFIX
+    } else {
+        LEGACY_PRIMARY_HRP
+    }
+}
+
+/// Whether `hrp` parses under the current mode.
+fn hrp_allowed(hrp: &str) -> bool {
+    if jclaw_mode() {
+        hrp == BECH32_PREFIX || LEGACY_BECH32_PREFIXES.contains(&hrp)
+    } else {
+        hrp == LEGACY_PRIMARY_HRP
+    }
+}
 
 /// Valid lengths of decoded addresses
 pub const VALID_ADDR_LENGTH: [usize; 2] = [20usize, 32usize];
@@ -52,7 +100,7 @@ impl From<Bech32Error> for AccountIdError {
 
 impl Display for AccountId {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        bech32::encode_to_fmt(f, BECH32_PREFIX, self.0.to_base32(), Variant::Bech32).unwrap()
+        bech32::encode_to_fmt(f, active_hrp(), self.0.to_base32(), Variant::Bech32).unwrap()
     }
 }
 
@@ -136,9 +184,9 @@ impl AccountId {
         if variant != Variant::Bech32 {
             return Err(AccountIdError::InvalidVariant);
         }
-        // make sure the proper chain prefix
-        if hrp != BECH32_PREFIX {
-            return Err(AccountIdError::InvalidPrefix(hrp, BECH32_PREFIX));
+        // make sure the proper chain prefix for the current mode
+        if !hrp_allowed(&hrp) {
+            return Err(AccountIdError::InvalidPrefix(hrp, active_hrp()));
         }
         let addr = Vec::<u8>::from_base32(&data).unwrap();
         // we only support 20 and 32 bytes for the binary version, enforce this for sanity check
@@ -206,15 +254,16 @@ mod tests {
 
     #[test]
     fn test_creation() {
+        set_jclaw_mode(true);
         // properly parses and encoded proper size
         let id = AccountId::new(&[42u8; 20]).unwrap();
-        assert!(id.to_string().starts_with("juno1"));
+        assert!(id.to_string().starts_with("jclaw1"));
         let reparse = AccountId::parse_string(&id.to_string()).unwrap();
         assert_eq!(id, reparse);
 
         // we can encode and decode valid addresses
         let id = AccountId::new(&[69u8; 32]).unwrap();
-        assert!(id.to_string().starts_with("juno1"));
+        assert!(id.to_string().starts_with("jclaw1"));
         let reparse = AccountId::parse_string(&id.to_string()).unwrap();
         assert_eq!(id, reparse);
 
@@ -227,12 +276,31 @@ mod tests {
     }
 
     #[test]
+    fn test_legacy_prefixes_decode() {
+        set_jclaw_mode(true);
+        // juno → jclaw cutover: legacy HRPs must decode to the SAME
+        // AccountId (raw bytes) so stored juno1 state keeps resolving.
+        let canonical = AccountId::new(&[42u8; 20]).unwrap();
+        for legacy in LEGACY_BECH32_PREFIXES {
+            let legacy_str =
+                bech32::encode(legacy, canonical.0.to_base32(), Variant::Bech32).unwrap();
+            let parsed = AccountId::parse_string(&legacy_str).unwrap();
+            assert_eq!(parsed, canonical, "legacy prefix {legacy} must decode identically");
+        }
+        // an unrelated prefix still fails
+        let bad =
+            bech32::encode("cosmos", canonical.0.to_base32(), Variant::Bech32).unwrap();
+        let _ = AccountId::parse_string(&bad).unwrap_err();
+    }
+
+    #[test]
     fn test_json_encoding() {
+        set_jclaw_mode(true);
         let raw = [42u8; 20];
         let id = AccountId::new(&raw).unwrap();
 
         let as_string = to_json_binary(&id.to_string()).unwrap();
-        assert!(as_string.starts_with(br#""juno1"#));
+        assert!(as_string.starts_with(br#""jclaw1"#));
 
         let as_raw = to_json_binary(&raw).unwrap();
         assert!(as_raw.starts_with(b"[42,42,"));
