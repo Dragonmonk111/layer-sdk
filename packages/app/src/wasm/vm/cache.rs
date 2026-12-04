@@ -55,8 +55,31 @@ fn capabilities() -> HashSet<String> {
     CAPABILITIES.iter().map(|s| s.to_string()).collect()
 }
 
+thread_local! {
+    /// Set while this thread serves `App::query` (gRPC query or simulation).
+    static EXTERNAL_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as serving an external query until dropped.
+pub struct ExternalQueryScope(bool);
+
+impl ExternalQueryScope {
+    pub fn enter() -> Self {
+        ExternalQueryScope(EXTERNAL_QUERY.with(|flag| flag.replace(true)))
+    }
+}
+
+impl Drop for ExternalQueryScope {
+    fn drop(&mut self) {
+        EXTERNAL_QUERY.with(|flag| flag.set(self.0));
+    }
+}
+
 pub struct VmCache {
     cache: Cache<VmApi, VmStore, VmQuerier>,
+    /// Checksums already verified by `ensure_cached` in this process. Only
+    /// consulted for external queries, never for transactions.
+    warm: std::sync::RwLock<HashSet<[u8; 32]>>,
 }
 
 impl fmt::Debug for VmCache {
@@ -75,7 +98,7 @@ impl VmCache {
             Size::mebi(DEFAULT_INSTANCE_MB),
         );
         let cache = unsafe { Cache::new(cache_options).unwrap() };
-        VmCache { cache }
+        VmCache { cache, warm: std::sync::RwLock::new(HashSet::new()) }
     }
 
     pub fn store_code(&self, wasm: &[u8]) -> Result<(Checksum, AnalysisReport), VmError> {
@@ -105,6 +128,18 @@ impl VmCache {
         // Require the committed blob first — never depend on node-local cache
         // state alone, or warm/cold nodes disagree on tx outcome.
         let reader = prefixed_read(storage, NAMESPACE_WASM);
+
+        // External queries skip the check below once it has passed for this
+        // checksum: loading the blob and re-hashing the cached wasm dominated
+        // query time, and code is never removed from state or the cache.
+        // Transactions always run the full check.
+        let key: [u8; 32] = checksum.as_slice().try_into().unwrap_or([0u8; 32]);
+        if EXTERNAL_QUERY.with(|flag| flag.get())
+            && self.warm.read().map(|warm| warm.contains(&key)).unwrap_or(false)
+        {
+            return Ok(());
+        }
+
         let blob = CODE_BYTES
             .load(&reader, &GasMeter::infinite(), checksum.as_slice())
             .map_err(|e| {
@@ -113,6 +148,7 @@ impl VmCache {
                 )))
             })?;
         if self.cache.load_wasm(checksum).is_ok() {
+            if let Ok(mut warm) = self.warm.write() { warm.insert(key); }
             return Ok(());
         }
         let derived = self.cache.store_code(&blob, true, true)?;
@@ -121,6 +157,7 @@ impl VmCache {
                 "hydrated wasm checksum mismatch — refusing to execute",
             )));
         }
+        if let Ok(mut warm) = self.warm.write() { warm.insert(key); }
         Ok(())
     }
 

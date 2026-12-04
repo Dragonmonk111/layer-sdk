@@ -412,6 +412,8 @@ impl<T: PersistentStorage + 'static> App<T> {
     pub fn query(&self, request: Query) -> PulsarResult<QueryResponse<PulsarError>> {
         let span = debug_span!("query", ?request, success = Empty, error = Empty).entered();
         let reader = self.storage.reader();
+        // Lets `VmCache::ensure_cached` take its query fast path.
+        let _external = crate::wasm::ExternalQueryScope::enter();
 
         // note, simulate needs different limit
         let meter = match &request {
