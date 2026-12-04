@@ -56,11 +56,11 @@ fn capabilities() -> HashSet<String> {
 }
 
 thread_local! {
-    /// Set while this thread serves `App::query` (gRPC query or simulation).
+    /// Set while this thread runs a read-only query through `App::query`.
     static EXTERNAL_QUERY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Marks the current thread as serving an external query until dropped.
+/// Marks the current thread as running a read-only external query until dropped.
 pub struct ExternalQueryScope(bool);
 
 impl ExternalQueryScope {
@@ -77,8 +77,8 @@ impl Drop for ExternalQueryScope {
 
 pub struct VmCache {
     cache: Cache<VmApi, VmStore, VmQuerier>,
-    /// Checksums already verified by `ensure_cached` in this process. Only
-    /// consulted for external queries, never for transactions.
+    /// Checksums that have passed the full check in `ensure_cached` in this
+    /// process. Read only on the external-query fast path.
     warm: std::sync::RwLock<HashSet<[u8; 32]>>,
 }
 
@@ -129,14 +129,12 @@ impl VmCache {
         // state alone, or warm/cold nodes disagree on tx outcome.
         let reader = prefixed_read(storage, NAMESPACE_WASM);
 
-        // External queries skip the check below once it has passed for this
-        // checksum: loading the blob and re-hashing the cached wasm dominated
-        // query time, and code is never removed from state or the cache.
-        // Transactions always run the full check.
-        let key: [u8; 32] = checksum.as_slice().try_into().unwrap_or([0u8; 32]);
-        if EXTERNAL_QUERY.with(|flag| flag.get())
-            && self.warm.read().map(|warm| warm.contains(&key)).unwrap_or(false)
-        {
+        // Read-only external queries skip the check below once it has passed
+        // for this checksum in this process: loading the blob and re-hashing
+        // the cached wasm dominated query time. Transactions, check_tx and
+        // simulations always run the full check.
+        let key = <[u8; 32]>::try_from(checksum.as_slice()).ok();
+        if EXTERNAL_QUERY.with(|flag| flag.get()) && key.is_some_and(|key| self.is_warm(&key)) {
             return Ok(());
         }
 
@@ -148,7 +146,7 @@ impl VmCache {
                 )))
             })?;
         if self.cache.load_wasm(checksum).is_ok() {
-            if let Ok(mut warm) = self.warm.write() { warm.insert(key); }
+            self.mark_warm(key);
             return Ok(());
         }
         let derived = self.cache.store_code(&blob, true, true)?;
@@ -157,8 +155,23 @@ impl VmCache {
                 "hydrated wasm checksum mismatch — refusing to execute",
             )));
         }
-        if let Ok(mut warm) = self.warm.write() { warm.insert(key); }
+        self.mark_warm(key);
         Ok(())
+    }
+
+    fn is_warm(&self, key: &[u8; 32]) -> bool {
+        self.warm.read().map(|warm| warm.contains(key)).unwrap_or(false)
+    }
+
+    /// Takes the write lock only the first time a checksum is seen.
+    fn mark_warm(&self, key: Option<[u8; 32]>) {
+        let Some(key) = key else { return };
+        if self.is_warm(&key) {
+            return;
+        }
+        if let Ok(mut warm) = self.warm.write() {
+            warm.insert(key);
+        }
     }
 
     #[allow(dead_code)]
@@ -540,6 +553,38 @@ mod tests {
                 &wasm.to_vec(),
             )
             .unwrap();
+    }
+
+    #[test]
+    fn fast_path_is_for_external_queries_only() {
+        let path = "/tmp/slay3r/test-ensure-cached-fast-path";
+        let _ = std::fs::remove_dir_all(path);
+        std::fs::create_dir_all(path).unwrap();
+
+        let vm = VmCache::init(path);
+        let (checksum, _) = vm.store_code(CW20_BASE).unwrap();
+        let with_code = MemoryStore::new();
+        let mut writer = with_code.writer();
+        commit_code(&mut writer, &checksum, CW20_BASE);
+        let without_code = MemoryStore::new();
+        let empty = without_code.writer();
+
+        // Not yet checked in this process: the full check runs even for a query.
+        {
+            let _scope = ExternalQueryScope::enter();
+            assert!(vm.ensure_cached(&empty, &checksum).is_err());
+        }
+        // The full check passes against state that holds the code.
+        vm.ensure_cached(&writer, &checksum).unwrap();
+        // A transaction still runs it every time.
+        assert!(vm.ensure_cached(&empty, &checksum).is_err());
+        // An external query now skips it.
+        {
+            let _scope = ExternalQueryScope::enter();
+            vm.ensure_cached(&empty, &checksum).unwrap();
+        }
+        // The flag is cleared when the scope ends.
+        assert!(vm.ensure_cached(&empty, &checksum).is_err());
     }
 
     #[test]
