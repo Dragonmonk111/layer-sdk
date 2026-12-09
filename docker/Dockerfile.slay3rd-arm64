@@ -1,0 +1,138 @@
+# Dockerfile.slay3rd for 64-bit ARM: Raspberry Pi 5, and Apple-silicon Macs running
+# Docker. Same steps as Dockerfile.slay3rd; only the flag block below differs.
+# Keep the two files in step.
+#
+# On an ARM machine:
+#   docker build . -f docker/Dockerfile.slay3rd-arm64 -t junoclaw-chain:arm64
+# From an x86 machine (emulated, slow):
+#   docker buildx build . -f docker/Dockerfile.slay3rd-arm64 --platform linux/arm64 -t junoclaw-chain:arm64 --load
+# Just the binary, into dist/slay3rd:
+#   docker buildx build . -f docker/Dockerfile.slay3rd-arm64 --target binary --output type=local,dest=dist
+#
+# The binary is a Linux one: it runs on a Pi as is, and on a Mac inside Docker.
+
+### BUILDING
+
+FROM rust:1.97-bookworm AS builder
+WORKDIR /myapp
+
+# clang for wasmer shim; g++ + libclang for the rocksdb C++/bindgen build;
+# cmake for the sriracha-mayo C build (hybrid consensus signing, cfg(unix)).
+RUN apt update && apt install -y clang g++ libclang-dev cmake
+
+RUN [ "$(uname -m)" = aarch64 ] || { echo "this file builds for 64-bit ARM; use Dockerfile.slay3rd on x86-64" >&2; exit 1; }
+# No probestack shim here: it is x86 assembly, and the symbol is not referenced on ARM.
+# Pin codegen to cortex-a76, the Raspberry Pi 5's CPU. That turns on hardware AES and
+# SHA, which hybrid signature checks need to keep pace, and Apple silicon has
+# everything it asks for. A Pi 4 does not: do not expect this build to run there.
+ENV RUSTFLAGS="-C target-cpu=cortex-a76"
+# MAYO-C defaults to -mcpu=apple-m1 on ARM, which a Pi cannot run. Give it the same
+# pin (+crypto: GCC leaves AES out of cortex-a76 unless asked).
+RUN printf 'set(MAYO_MARCH "-mcpu=cortex-a76+crypto")\n' > /tmp/mayo-arm64.cmake
+ENV CMAKE_TOOLCHAIN_FILE=/tmp/mayo-arm64.cmake
+
+# This whole pile will pre-build and cache the dependencies, so we just recompile local code below
+COPY Cargo.lock Cargo.toml /myapp/
+COPY .cargo/config.toml /myapp/.cargo/config.toml
+
+# CosmWasm fork submodule (patched via [patch.crates-io] in workspace Cargo.toml).
+# Copy REAL sources — external crates (cw-utils, cw2, ...) compile against
+# cosmwasm-std / cosmwasm-schema, so they cannot be stubbed with dummy lib.rs.
+# (lib/cosmwasm/target is excluded via .dockerignore **/target/.)
+COPY lib/cosmwasm/Cargo.toml /myapp/lib/cosmwasm/Cargo.toml
+COPY lib/cosmwasm/Cargo.lock /myapp/lib/cosmwasm/Cargo.lock
+COPY lib/cosmwasm/packages /myapp/lib/cosmwasm/packages
+
+# commonware-storage fork (patched via [patch.crates-io]) — idempotent
+# journal prune, tolerates BlobMissing on already-absent sections.
+COPY lib/commonware-storage/Cargo.toml /myapp/lib/commonware-storage/Cargo.toml
+COPY lib/commonware-storage/src /myapp/lib/commonware-storage/src
+
+# commonware-consensus fork (patched via [patch.crates-io]) — find_parent
+# skips nullified views before certified ones (dead-variant edge, R3 cutover).
+COPY lib/commonware-consensus/Cargo.toml /myapp/lib/commonware-consensus/Cargo.toml
+COPY lib/commonware-consensus/src /myapp/lib/commonware-consensus/src
+
+# Vendored sriracha-mayo patch (march pinned — see Cargo.toml [patch.crates-io])
+COPY lib/sriracha-mayo /myapp/lib/sriracha-mayo
+
+# Workspace member Cargo.tomls with dummy source for dependency caching
+COPY app/slay3rd/Cargo.toml /myapp/app/slay3rd/Cargo.toml
+COPY dummy.rs /myapp/app/slay3rd/src/main.rs
+COPY app/claw-core/Cargo.toml /myapp/app/claw-core/Cargo.toml
+COPY dummy.rs /myapp/app/claw-core/src/lib.rs
+COPY app/claw-relay/Cargo.toml /myapp/app/claw-relay/Cargo.toml
+COPY dummy.rs /myapp/app/claw-relay/src/main.rs
+COPY app/claw-checkpoint/Cargo.toml /myapp/app/claw-checkpoint/Cargo.toml
+COPY dummy.rs /myapp/app/claw-checkpoint/src/lib.rs
+COPY dummy.rs /myapp/app/claw-checkpoint/src/main.rs
+COPY contracts/caller/Cargo.toml /myapp/contracts/caller/Cargo.toml
+COPY dummy.rs /myapp/contracts/caller/src/lib.rs
+COPY contracts/echo/Cargo.toml /myapp/contracts/echo/Cargo.toml
+COPY dummy.rs /myapp/contracts/echo/src/lib.rs
+COPY contracts/root/Cargo.toml /myapp/contracts/root/Cargo.toml
+COPY dummy.rs /myapp/contracts/root/src/lib.rs
+COPY contracts/light-client/Cargo.toml /myapp/contracts/light-client/Cargo.toml
+COPY dummy.rs /myapp/contracts/light-client/src/lib.rs
+COPY contracts/seat-attestation/Cargo.toml /myapp/contracts/seat-attestation/Cargo.toml
+COPY dummy.rs /myapp/contracts/seat-attestation/src/lib.rs
+COPY packages/app/Cargo.toml /myapp/packages/app/Cargo.toml
+COPY dummy.rs /myapp/packages/app/src/lib.rs
+COPY packages/cosmos/Cargo.toml /myapp/packages/cosmos/Cargo.toml
+COPY dummy.rs /myapp/packages/cosmos/src/lib.rs
+COPY packages/proto/Cargo.toml /myapp/packages/proto/Cargo.toml
+COPY dummy.rs /myapp/packages/proto/src/lib.rs
+COPY dummy.rs /myapp/packages/proto/examples/sync_test.rs
+COPY packages/std/Cargo.toml /myapp/packages/std/Cargo.toml
+COPY dummy.rs /myapp/packages/std/src/lib.rs
+# Real sources, not a dummy: cosmwasm-vm (copied real above) has a hard
+# path dep on this crate — a stub lib breaks the dep-cache build.
+COPY packages/junoclaw-mayo-verify /myapp/packages/junoclaw-mayo-verify
+COPY packages/storage/Cargo.toml /myapp/packages/storage/Cargo.toml
+COPY dummy.rs /myapp/packages/storage/src/lib.rs
+COPY tools/tx-sender/Cargo.toml /myapp/tools/tx-sender/Cargo.toml
+COPY dummy.rs /myapp/tools/tx-sender/src/main.rs
+COPY tools/bls-relayer/Cargo.toml /myapp/tools/bls-relayer/Cargo.toml
+COPY dummy.rs /myapp/tools/bls-relayer/src/main.rs
+COPY tools/cdc-archiver/Cargo.toml /myapp/tools/cdc-archiver/Cargo.toml
+COPY dummy.rs /myapp/tools/cdc-archiver/src/main.rs
+COPY tools/jc-explorer/Cargo.toml /myapp/tools/jc-explorer/Cargo.toml
+COPY dummy.rs /myapp/tools/jc-explorer/src/main.rs
+COPY tools/jc-status/Cargo.toml /myapp/tools/jc-status/Cargo.toml
+COPY dummy.rs /myapp/tools/jc-status/src/main.rs
+COPY tools/jc-faucet/Cargo.toml /myapp/tools/jc-faucet/Cargo.toml
+COPY dummy.rs /myapp/tools/jc-faucet/src/main.rs
+COPY tools/jc-share/Cargo.toml /myapp/tools/jc-share/Cargo.toml
+COPY dummy.rs /myapp/tools/jc-share/src/main.rs
+# rocksdb feature => persistent RockStore at {data_dir}/app (survives restarts).
+# Build it here too so the dep cache covers the rocksdb C++ compile.
+RUN cargo build --release -p slay3rd -p jc-status --features slay3rd/rocksdb
+
+# clean up these fake local deps so we compile for real later
+RUN find /myapp -name "*.rs" -path "*/src/*" -not -path "*/lib/cosmwasm/*" -delete
+# Purge fingerprints for ALL workspace path-deps — not just layer-*/slay3rd-*.
+# Without this, cargo sees a "fresh" fingerprint from the dummy-stub build and
+# links the stub rlib even after real sources are restored (COPY preserves
+# mtimes), producing unresolved-import errors (hit for junoclaw-mayo-verify).
+RUN rm -rf target/release/.fingerprint/layer-* target/release/.fingerprint/slay3rd-* target/release/.fingerprint/junoclaw-* target/release/.fingerprint/tx-sender-* target/release/.fingerprint/bls-relayer-* target/release/.fingerprint/jc-* target/release/.fingerprint/cdc-* target/release/deps/libjunoclaw_mayo_verify-* target/release/libjunoclaw_mayo_verify*
+
+# This build step should just compile the local code and be faster
+COPY . .
+RUN cargo build --release -p slay3rd -p jc-status -p generate-testnet-keys --features slay3rd/rocksdb
+
+### BINARY ONLY (--target binary --output type=local,dest=dist)
+
+FROM scratch AS binary
+COPY --from=builder /myapp/target/release/slay3rd /slay3rd
+COPY --from=builder /myapp/target/release/generate-testnet-keys /generate-testnet-keys
+
+### PRODUCTION
+
+# Now, pack up that binary in a nice small image
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get upgrade -y
+RUN apt install -y libcurl4 wget
+COPY --from=builder /myapp/target/release/slay3rd /usr/local/bin/slay3rd
+EXPOSE 26658
+CMD ["slay3rd"]
+
