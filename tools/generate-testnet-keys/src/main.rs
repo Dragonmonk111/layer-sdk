@@ -128,6 +128,7 @@ fn main() {
     if let Some(cmd) = args.get(1).map(|s| s.as_str()) {
         match cmd {
             "keygen-share" => return cmd_keygen_share(&args[2..]),
+            "emit-share-request" => return cmd_emit_share_request(&args[2..]),
             "assemble-genesis" => return cmd_assemble_genesis(&args[2..]),
             "finalize" => return cmd_finalize(&args[2..]),
             // Dealer-free DKG ceremony (docs/DKG-DESIGN.md) — Joint-Feldman
@@ -554,6 +555,45 @@ fn cmd_keygen_share(args: &[String]) {
     println!("  request:   {req_path}  (publish to coordinator)");
     println!("\nNext: send share-request.json to the coordinator.");
     println!("After the ceremony, run `finalize` with the bls-share.json you receive.");
+}
+
+/// `emit-share-request` — re-derive share-request.json from an EXISTING
+/// keys.json. The identity never changes across reshares, so the request
+/// is a pure function of the key material: same pubkeys, fresh attestation
+/// signature. Exists so operators who lost their original share-request
+/// never need to re-key (which would silently change their identity).
+fn cmd_emit_share_request(args: &[String]) {
+    if has_flag(args, "--help") || has_flag(args, "-h") {
+        println!("Usage: generate-testnet-keys emit-share-request --keys keys.json [--name <moniker>] [--p2p <host:port>] [--out share-request.json]");
+        println!("\nRe-derives the public share-request from an existing keys.json —");
+        println!("the attestation is re-signed with the ed25519 key it carries.");
+        return;
+    }
+    let keys_path = get_arg(args, "--keys").unwrap_or("./keys.json");
+    let out = get_arg(args, "--out").unwrap_or("./share-request.json").to_string();
+    let moniker = get_arg(args, "--name").unwrap_or("validator").to_string();
+    let p2p_address = get_arg(args, "--p2p").unwrap_or("0.0.0.0:7001").to_string();
+    let (keys, sk) = load_identity(keys_path);
+
+    let ed_pub_bytes = hex::decode(&keys.ed25519_public_hex)
+        .expect("keys.json: bad ed25519_public_hex");
+    let mut attest_msg = ed_pub_bytes.clone();
+    if let Some(mayo_pk) = &keys.mayo_public_hex {
+        let mayo_bytes = hex::decode(mayo_pk).expect("keys.json: bad mayo_public_hex");
+        attest_msg.extend_from_slice(&mayo_bytes);
+    }
+    let attestation = sk.sign(DKG_ATTEST_NAMESPACE, &attest_msg);
+    let request = ShareRequest {
+        moniker,
+        p2p_address,
+        ed25519_public_hex: keys.ed25519_public_hex.clone(),
+        mayo_public_hex: keys.mayo_public_hex.clone(),
+        attestation_hex: hex::encode(attestation.encode().as_ref()),
+    };
+    std::fs::write(&out, serde_json::to_string_pretty(&request).unwrap())
+        .unwrap_or_else(|e| panic!("Failed to write {out}: {e}"));
+    println!("share-request re-emitted from {} -> {out}", keys_path);
+    println!("  ed25519: {}...", &keys.ed25519_public_hex[..16]);
 }
 
 /// `assemble-genesis` — run by the COORDINATOR with all share-requests.
