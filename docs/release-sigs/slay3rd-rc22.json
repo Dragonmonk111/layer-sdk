@@ -1,0 +1,8 @@
+{
+  "release": "slay3rd-rc22",
+  "manifest_sha256_of_text": "1946f02c4bd97d6446004becb34746d833820ae6a37726becb92ac60c11a549b",
+  "manifest": "slay3rd-rc22 release manifest\nslay3rd sha256 2e6d42a49037a10c053ac45e245c660562efb5ed384a4d849ac88ee5b021a602\ngit commit b7990bbf711a3870fd27b7774efc0f75037b7aa9\nrolling upgrade - no cutover height\n",
+  "mayo_sig": "e5904ce810dfec1a6c0886cb6aece4e7ffdd44c68913a4f5be707bda279d401c275553744c9463872681cbb09dc97f070cae71a079efe62b96716a569e15dae9938e778eccd4a29a463f49ae1a4f8c35e59da77c077ef7fe532047ad16680d98372ec5c8d6c3489c46d8a93afcb0bed589efdcc5caf2e51f51eff1700f6ccc42b74642dfe31d0853c8906eca3c53684ff65332c00e7ed197dfa5fa887f34e1f105484c4992b73114734eade960b9d1256fee61d646d8c8ce840d",
+  "signer_key_id": "junoclaw-release",
+  "verify": "hybrid-sign mayo-verify --variant mayo2 --mayo-pk <mayo_pubkey from docs/RELEASE-KEY.json> --sig-hex <mayo_sig> --msg-hex <hex-encoded manifest text>"
+}
