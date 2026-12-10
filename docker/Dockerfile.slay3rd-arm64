@@ -118,7 +118,11 @@ RUN rm -rf target/release/.fingerprint/layer-* target/release/.fingerprint/slay3
 
 # This build step should just compile the local code and be faster
 COPY . .
-RUN cargo build --release -p slay3rd -p jc-status -p generate-testnet-keys --features slay3rd/rocksdb
+RUN cargo build --release -p slay3rd -p jc-status --features slay3rd/rocksdb
+# generate-testnet-keys is a standalone workspace - the root -p cannot
+# see it. Build it in its own tree; share the target dir so the binary
+# stage COPY path is uniform.
+RUN cd tools/generate-testnet-keys && CARGO_TARGET_DIR=/myapp/target cargo build --release
 
 ### BINARY ONLY (--target binary --output type=local,dest=dist)
 
