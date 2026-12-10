@@ -276,7 +276,10 @@ def main():
                         f.write(data)
             log("all dealer logs collected")
 
-        # share-requests: pull everything the coordinator published
+        # share-requests: pull everything the coordinator published.
+        # DEDUPE BY PUBKEY, not filename — the same seat's request may sit on
+        # the relay under two names (operator self-upload + coordinator
+        # republication), and dkg-finalize panics on duplicate ed25519 keys.
         names = relay.manifest()
         for n in names:
             if n.startswith("share-request-") and not os.path.isfile(os.path.join(req_dir, n)):
@@ -284,6 +287,28 @@ def main():
                 if data:
                     with open(os.path.join(req_dir, n), "wb") as f:
                         f.write(data)
+
+        # Dedupe pass: one request per ed25519 pubkey, parseable JSON only.
+        # Without this, duplicate pubkeys panic dkg-finalize (found by FFERN
+        # on fd4ec03 — self-upload + coordinator republication collide).
+        seen_pks = {}
+        for fn in sorted(os.listdir(req_dir)):
+            if not fn.startswith("share-request-"):
+                continue
+            fp = os.path.join(req_dir, fn)
+            try:
+                pk = json.load(open(fp)).get("ed25519_public_hex")
+                if not pk:
+                    raise ValueError("no pubkey")
+            except Exception:
+                os.rename(fp, fp + ".bad")
+                log(f"set aside unparseable {fn}")
+                continue
+            if pk in seen_pks:
+                os.remove(fp)
+                log(f"deduped duplicate request for {pk[:8]} ({fn}; kept {seen_pks[pk]})")
+            else:
+                seen_pks[pk] = fn
 
         share_path = os.path.join(wd, "bls-share.json")
         if not os.path.isfile(share_path):
