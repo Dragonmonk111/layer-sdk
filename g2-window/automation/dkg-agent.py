@@ -31,6 +31,65 @@ import time
 import urllib.request
 import urllib.error
 
+import hashlib
+import ssl
+
+
+class PinnedTLS:
+    """urllib machinery for a self-signed relay cert pinned by sha256
+    fingerprint. CA verification is impossible for IP-only hosts; pinning
+    is strictly stronger for a known static endpoint."""
+
+    def __init__(self, fingerprint_hex: str):
+        self.want = fingerprint_hex.replace(":", "").lower()
+        self.ctx = ssl.create_default_context()
+        self.ctx.check_hostname = False
+        self.ctx.verify_mode = ssl.CERT_NONE  # pinning replaces CA checks
+
+    def verify(self, sock):
+        der = sock.getpeercert(binary_form=True)
+        got = hashlib.sha256(der).hexdigest().lower()
+        if got != self.want:
+            raise ssl.SSLError(
+                f"relay cert fingerprint mismatch: got {got}, want {self.want}")
+
+
+def pinned_urlopen(pin, req_or_url, timeout):
+    import http.client
+    import urllib.parse
+    url = req_or_url.full_url if hasattr(req_or_url, "full_url") else req_or_url
+    parts = urllib.parse.urlsplit(url)
+    conn = http.client.HTTPSConnection(parts.hostname, parts.port or 443,
+                                       timeout=timeout, context=pin.ctx)
+    path = parts.path + ("?" + parts.query if parts.query else "")
+    if hasattr(req_or_url, "full_url"):
+        data = req_or_url.data
+        headers = dict(req_or_url.headers)
+        method = req_or_url.get_method()
+    else:
+        data = None
+        headers = {}
+        method = "GET"
+    conn.request(method, path, body=data, headers=headers)
+    pin.verify(conn.sock)
+    resp = conn.getresponse()
+    body = resp.read()
+    if resp.status >= 400:
+        import urllib.error
+        raise urllib.error.HTTPError(url, resp.status, resp.reason, resp.headers, None)
+
+    class R:
+        status = resp.status
+        def read(self):
+            return body
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            conn.close()
+    return R()
+
+
+
 POLL_SECS = 20
 
 
@@ -39,17 +98,23 @@ def log(msg: str):
 
 
 class Relay:
-    def __init__(self, base: str, token: str):
+    def __init__(self, base: str, token: str, tls_fingerprint: str = ""):
         self.base = base.rstrip("/")
         self.token = token
+        self.pin = PinnedTLS(tls_fingerprint) if tls_fingerprint else None
+
+    def _open(self, req_or_url, timeout):
+        if self.pin:
+            return pinned_urlopen(self.pin, req_or_url, timeout)
+        return urllib.request.urlopen(req_or_url, timeout=timeout)
 
     def manifest(self) -> list:
-        with urllib.request.urlopen(self.base + "/manifest", timeout=20) as r:
+        with self._open(self.base + "/manifest", 20) as r:
             return json.loads(r.read())
 
     def get(self, name: str) -> bytes | None:
         try:
-            with urllib.request.urlopen(self.base + "/files/" + name, timeout=20) as r:
+            with self._open(self.base + "/files/" + name, 20) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
@@ -61,7 +126,7 @@ class Relay:
             self.base + "/files/" + name, data=data, method="PUT",
             headers={"Authorization": f"Bearer {self.token}"},
         )
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with self._open(req, 30) as r:
             if r.status != 200:
                 raise RuntimeError(f"put {name}: status {r.status}")
 
@@ -105,6 +170,9 @@ def main():
     ap.add_argument("--keys", required=True)
     ap.add_argument("--gtk", default="generate-testnet-keys")
     ap.add_argument("--workdir", default="./dkg-work")
+    ap.add_argument("--tls-fingerprint", default="",
+                    help="sha256 fingerprint of the relay's self-signed cert; "
+                         "required when --relay is https. Fail-closed on mismatch.")
     args = ap.parse_args()
 
     keys_path = os.path.abspath(args.keys)
@@ -117,7 +185,7 @@ def main():
 
     wd = os.path.abspath(args.workdir)
     os.makedirs(wd, exist_ok=True)
-    relay = Relay(args.relay, args.token)
+    relay = Relay(args.relay, args.token, tls_fingerprint=args.tls_fingerprint)
 
     # ---- phase 0: register + round spec --------------------------------------
     # Registration precedes the spec: the coordinator assembles dkg-info only
