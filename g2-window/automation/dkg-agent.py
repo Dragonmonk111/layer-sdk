@@ -70,8 +70,13 @@ def pinned_urlopen(pin, req_or_url, timeout):
         data = None
         headers = {}
         method = "GET"
-    conn.request(method, path, body=data, headers=headers)
+    # handshake first, verify the pin BEFORE any request bytes flow —
+    # conn.request() lazily connects, so verifying after it would already
+    # have sent the bearer token to whoever holds the socket. (blockpro's
+    # catch, round-5 review)
+    conn.connect()
     pin.verify(conn.sock)
+    conn.request(method, path, body=data, headers=headers)
     resp = conn.getresponse()
     body = resp.read()
     if resp.status >= 400:

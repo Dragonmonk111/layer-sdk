@@ -1,0 +1,4 @@
+# deterministic line endings for operator-verified artifacts
+# (sha256 announcements must match what operators download, any platform)
+g2-window/automation/*.py text eol=lf
+g2-window/mk-node-toml.py text eol=lf
