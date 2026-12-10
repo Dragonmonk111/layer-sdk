@@ -162,11 +162,18 @@ def main():
     # ---- phase 1: deal (dealers) --------------------------------------------
     deal_dir = os.path.join(wd, "deal")
     if am_dealer:
-        if not os.path.isfile(os.path.join(deal_dir, "dealer.seed")):
+        # Completion marker = the dealing ARTIFACTS, never the seed. The seed
+        # is deleted after log-publish; keying re-deal on its absence would
+        # regenerate INCOMPATIBLE dealings on any late restart and silently
+        # overwrite the relay (found by ANODE in pre-flight review).
+        pub_file = os.path.join(deal_dir, f"dealing-pub-{me_short}.json")
+        if not os.path.isfile(pub_file):
             os.makedirs(deal_dir, exist_ok=True)
-            log("dealing (deterministic, resumable)...")
+            log("dealing...")
             sh([args.gtk, "dkg-deal", "--info", info_path, "--keys", keys_path, "--out-dir", deal_dir],
                "dkg-deal")
+            if not os.path.isfile(pub_file):
+                raise RuntimeError("dkg-deal completed but its public commitment is missing")
         # upload pub + all priv dealings
         for fn in sorted(os.listdir(deal_dir)):
             if fn.startswith("dealing-"):

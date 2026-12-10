@@ -119,6 +119,31 @@ for i in $(seq 1 $N_NEW); do
 done
 echo "  12 agents running:$PIDS"
 
+# restart-injection: with REHEARSE_RESTART=1, SIGKILL every agent mid-round,
+# relaunch, and verify the round still completes — AND that no dealing-pub
+# changed bytes across the restart (the ANODE regeneration-corruption case).
+if [ "$REHEARSE_RESTART" = "1" ]; then
+  echo "== [5b/7] restart injection: waiting for mid-round state, then killing all agents =="
+  # wait until dealings are actually published (max 4min) — killing before
+  # any exist would test nothing
+  WT=0
+  until ls "$WORK/relay-data"/dealing-pub-* >/dev/null 2>&1 || [ $WT -gt 240 ]; do sleep 5; WT=$((WT+5)); done
+  sleep 20  # let acks/phase-transitions land — kill mid-flight, not at a boundary
+  (cd "$WORK/relay-data" && md5sum dealing-pub-* 2>/dev/null) > "$WORK/pre-restart-pubs.md5" || true
+  [ -s "$WORK/pre-restart-pubs.md5" ] && echo "  snapshot: $(wc -l < "$WORK/pre-restart-pubs.md5") dealing-pubs live at kill time" || echo "  WARN: no dealings yet — injection weakened"
+  for p in $PIDS; do kill -9 $p 2>/dev/null; done
+  sleep 2
+  echo "  all agents killed — relaunching"
+  PIDS=""
+  for i in $(seq 1 $N_NEW); do
+    python3 dkg-agent.py --relay "http://127.0.0.1:$RELAY_PORT" --token "$TOKEN" \
+      --keys "$WORK/seats/seat$i/keys.json" --gtk "$GTK" \
+      --workdir "$WORK/seats/seat$i/dkg-work" >> "$WORK/seats/seat$i/agent.log" 2>&1 &
+    PIDS="$PIDS $!"
+  done
+  echo "  relaunched:$PIDS"
+fi
+
 echo "== [6/7] waiting for completion (timeout 20min) =="
 START=$(date +%s)
 FAIL=0
@@ -157,6 +182,14 @@ for b in bad: print("  FAIL:", b)
 sys.exit(0 if ok == 12 else 1)
 PYEOF
 RC=$?
+# restart-injection verification: no dealing-pub may have changed bytes
+if [ "$REHEARSE_RESTART" = "1" ] && [ -s "$WORK/pre-restart-pubs.md5" ]; then
+  (cd "$WORK/relay-data" && md5sum -c "$WORK/pre-restart-pubs.md5" > /dev/null 2>&1) && \
+    echo "  dealing-pubs unchanged across restart: OK" || {
+    echo "  FAIL: a dealing-pub changed bytes across restart — regeneration corruption"
+    RC=1
+  }
+fi
 kill $RELAY_PID 2>/dev/null
 if [ $RC -eq 0 ] && [ $FAIL -eq 0 ]; then
   echo "REHEARSAL PASS — the automation is ceremony-ready"

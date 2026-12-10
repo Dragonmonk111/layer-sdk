@@ -71,11 +71,24 @@ def make_handler(store_dir: str, token: str):
             if length <= 0 or length > MAX_BYTES:
                 return self._send(400, b"bad length", "text/plain")
             data = self.rfile.read(length)
+            # write-once immutability: every protocol artifact is written a
+            # single time by design. Re-PUT of IDENTICAL bytes is an idempotent
+            # success (agents re-upload on resume); different bytes are a 409 —
+            # no agent bug or malicious writer can overwrite a published
+            # dealing/ack/log mid-round. The coordinator can still correct
+            # files directly on the host filesystem if assembly ever needs it.
+            final = os.path.join(store_dir, name)
+            if os.path.isfile(final):
+                with open(final, "rb") as f:
+                    existing = f.read()
+                if existing == data:
+                    return self._send(200, b"unchanged", "text/plain")
+                return self._send(409, b"conflict: artifact already published", "text/plain")
             # atomic write: tmp + rename, so readers never see partial files
             tmp = os.path.join(store_dir, f".{name}.tmp")
             with open(tmp, "wb") as f:
                 f.write(data)
-            os.replace(tmp, os.path.join(store_dir, name))
+            os.replace(tmp, final)
             self._send(200, b"stored", "text/plain")
 
     return Handler
