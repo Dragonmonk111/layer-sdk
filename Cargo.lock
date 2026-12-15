@@ -3114,6 +3114,7 @@ dependencies = [
  "bincode",
  "bytes",
  "hex",
+ "http",
  "layer-proto",
  "prost 0.13.3",
  "rusqlite",

@@ -31,6 +31,9 @@ use axum::response::{Html, Json};
 use axum::routing::get;
 use axum::Router;
 use layer_proto::cosmos::base::abci::v1beta1::TxResponse;
+use layer_proto::cosmwasm::wasm::v1::{
+    QuerySmartContractStateRequest, QuerySmartContractStateResponse,
+};
 use layer_proto::layer::lightclient::v1::query_client::QueryClient as LcClient;
 use layer_proto::layer::lightclient::v1::{
     QueryBlockRequest, QueryLatestHeightRequest,
@@ -865,6 +868,87 @@ async fn api_archive_status(State(st): State<AppState>) -> Result<Json<serde_jso
     })))
 }
 
+// ---------------------------------------------------------------------------
+// Contract smart-query passthrough — the receipts endpoint.
+// GET /api/contract/{addr}/query?msg={"get_attestation":{...}}
+// Proxies cosmwasm.wasm.v1.Query/SmartContractState verbatim: no caching, no
+// transformation — what the chain answers is what the caller sees.
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ContractQueryQ {
+    msg: Option<String>,
+}
+
+async fn api_contract_query(
+    State(st): State<AppState>,
+    Path(addr): Path<String>,
+    Query(q): Query<ContractQueryQ>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    // Bech32 sanity — refuse obviously malformed targets before touching the chain.
+    if !addr.starts_with("jclaw1") && !addr.starts_with("juno1") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let msg = q.msg.unwrap_or_else(|| "{}".to_string());
+    if msg.len() > 16 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    if serde_json::from_str::<serde_json::Value>(&msg).is_err() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+
+    let req = QuerySmartContractStateRequest {
+        address: addr.clone(),
+        query_data: msg.as_bytes().to_vec(),
+    };
+    let uri = if st.grpc.contains("://") {
+        st.grpc.clone()
+    } else {
+        format!("http://{}", st.grpc)
+    };
+    let channel = Channel::from_shared(uri)
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .connect()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let mut client: tonic::client::Grpc<Channel> = tonic::client::Grpc::new(channel);
+    client
+        .ready()
+        .await
+        .map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let path: http::uri::PathAndQuery = "/cosmwasm.wasm.v1.Query/SmartContractState"
+        .parse()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let codec: tonic::codec::ProstCodec<
+        QuerySmartContractStateRequest,
+        QuerySmartContractStateResponse,
+    > = tonic::codec::ProstCodec::default();
+    let resp = client
+        .unary(tonic::Request::new(req), path, codec)
+        .await
+        .map_err(|e| {
+            if e.code() == tonic::Code::NotFound || e.code() == tonic::Code::InvalidArgument {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_GATEWAY
+            }
+        })?;
+    let data = resp.into_inner().data;
+    let text = String::from_utf8_lossy(&data).to_string();
+    // Pass through as structured JSON when the contract answers JSON (they all do).
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(v) => Ok(Json(serde_json::json!({
+            "contract": addr,
+            "query": serde_json::from_str::<serde_json::Value>(&msg).unwrap_or(serde_json::json!({})),
+            "result": v,
+        }))),
+        Err(_) => Ok(Json(serde_json::json!({
+            "contract": addr,
+            "result_raw": text,
+        }))),
+    }
+}
+
 /// Deep-history page of archive rows (seq/height/projection + cert info).
 fn archive_blocks_page(conn: &rusqlite::Connection, to: u64, n: i64) -> Vec<serde_json::Value> {
     let Ok(mut stq) = conn.prepare(
@@ -1101,6 +1185,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/api/archive/blocks", get(api_archive_blocks))
         .route("/api/address/:a", get(api_address))
         .route("/api/tx/:hash", get(api_tx))
+        .route("/api/contract/:addr/query", get(api_contract_query))
         .with_state(st);
 
     eprintln!("[jc-explorer] grpc={grpc} listening on http://{listen}");
