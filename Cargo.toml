@@ -18,6 +18,7 @@ exclude = [
   # they belong to this workspace.
   "lib/commonware-consensus",
   "lib/commonware-storage",
+  "lib/commonware-actor",
 ]
 resolver = "2"
 
@@ -130,6 +131,9 @@ commonware-storage = { path = "lib/commonware-storage" }
 # instead of wedging every subsequent proposal (R3 cutover livelock,
 # 2026-11-04; regression gate: app/slay3rd/tests/dead_variant_wedge.rs).
 commonware-consensus = { path = "lib/commonware-consensus" }
+# Vendored 2026.5.0 mailbox implementation backported onto the pinned
+# 2026.3.0 commonware-runtime metrics API (no runtime upgrade).
+commonware-actor = { path = "lib/commonware-actor" }
 # Vendored 0.0.4 with MAYO-C/.cmake march pinned to westmere+AES — upstream
 # defaults to -march=native, baking AVX/AVX-512 into keccak on AVX-512 build
 # hosts (SIGILL on non-AVX targets, e.g. VirtualBox under Hyper-V NEM).

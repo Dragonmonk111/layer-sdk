@@ -1112,6 +1112,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5417da527aa9bf6a1e10a781231effd1edd3ee82f27d5f8529ac9b279babce96"
 
 [[package]]
+name = "commonware-actor"
+version = "2026.5.0"
+dependencies = [
+ "cfg-if",
+ "commonware-macros",
+ "commonware-runtime",
+ "crossbeam-queue",
+ "futures-util",
+ "parking_lot",
+ "prometheus-client",
+]
+
+[[package]]
 name = "commonware-broadcast"
 version = "2026.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1171,6 +1184,7 @@ version = "2026.3.0"
 dependencies = [
  "bytes",
  "cfg-if",
+ "commonware-actor",
  "commonware-broadcast",
  "commonware-codec",
  "commonware-coding",

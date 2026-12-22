@@ -26,10 +26,8 @@ use commonware_runtime::{
     Spawner, Storage,
 };
 use commonware_storage::journal::segmented::variable::{Config as JConfig, Journal};
-use commonware_utils::{
-    channel::{mpsc, oneshot},
-    futures::AbortablePool,
-};
+use commonware_actor::mailbox;
+use commonware_utils::{channel::oneshot, futures::AbortablePool};
 use core::{future::Future, panic};
 use futures::{pin_mut, StreamExt};
 use prometheus_client::metrics::{counter::Counter, family::Family, histogram::Histogram};
@@ -113,7 +111,7 @@ pub struct Actor<
     page_cache: CacheRef,
     journal: Option<Journal<E, Artifact<S, D>>>,
 
-    mailbox_receiver: mpsc::Receiver<Message<S, D>>,
+    mailbox_receiver: mailbox::Receiver<Message<S, D>>,
 
     outbound_messages: Family<Outbound, Counter>,
     notarization_latency: Histogram,
@@ -158,7 +156,10 @@ impl<
         );
 
         // Initialize store
-        let (mailbox_sender, mailbox_receiver) = mpsc::channel(cfg.mailbox_size);
+        let (mailbox_sender, mailbox_receiver) = mailbox::new(
+            context.with_label("mailbox"),
+            NonZeroUsize::new(cfg.mailbox_size).expect("mailbox_size must be non-zero"),
+        );
         let mailbox = Mailbox::new(mailbox_sender);
         let certificate_config = cfg.scheme.certificate_codec_config();
         let state = State::new(
@@ -392,7 +393,7 @@ impl<
     ) {
         // Process nullify (and persist it if it is a first attempt)
         if !retry {
-            batcher.constructed(Vote::Nullify(nullify.clone())).await;
+            batcher.constructed(Vote::Nullify(nullify.clone()));
             self.handle_nullify(nullify.clone()).await;
 
             // Sync the journal so first-attempt nullify votes survive restarts.
@@ -530,7 +531,7 @@ impl<
         };
 
         // Inform the batcher so it can aggregate our vote with others.
-        batcher.constructed(Vote::Notarize(notarize.clone())).await;
+        batcher.constructed(Vote::Notarize(notarize.clone()));
         // Time the journal append+sync: the notarize is not broadcast until
         // this completes, so a slow flush delays the leader's proposal. With
         // the post-send trace this brackets build -> journal -> send.
@@ -681,7 +682,7 @@ impl<
         };
 
         // Provide the vote to the batcher pipeline.
-        batcher.constructed(Vote::Finalize(finalize.clone())).await;
+        batcher.constructed(Vote::Finalize(finalize.clone()));
         // Update the round before persisting.
         self.handle_finalize(finalize.clone()).await;
         // Keep the vote durable for recovery.
@@ -897,13 +898,7 @@ impl<
             .state
             .leader_index(observed_view)
             .expect("leader not set");
-        if let Some(reason) = batcher
-            .update(observed_view, leader, self.state.last_finalized())
-            .await
-        {
-            debug!(%observed_view, %leader, ?reason, "nullifying round");
-            self.state.trigger_timeout(observed_view, reason);
-        }
+        batcher.update(observed_view, leader, self.state.last_finalized(), None);
 
         // Process messages
         let mut pending_propose: Option<Request<Context<D, S::PublicKey>, D>> = None;
@@ -1164,15 +1159,9 @@ impl<
                         .leader_index(current_view)
                         .expect("leader not set");
 
-                    // If the leader nullified or is inactive, reduce leader
-                    // timeout to now
-                    if let Some(reason) = batcher
-                        .update(current_view, leader, self.state.last_finalized())
-                        .await
-                    {
-                        debug!(%current_view, %leader, ?reason, "nullifying round");
-                        self.state.trigger_timeout(current_view, reason);
-                    }
+                    // If the leader nullified or is inactive, the batcher will
+                    // tell us to reduce the leader timeout to now
+                    batcher.update(current_view, leader, self.state.last_finalized(), None);
                 }
             },
         }

@@ -22,15 +22,13 @@ use commonware_runtime::{
     },
     Clock, ContextCell, Handle, Metrics, Spawner,
 };
-use commonware_utils::{
-    channel::{fallible::OneshotExt, mpsc},
-    ordered::{Quorum, Set},
-};
+use commonware_actor::mailbox;
+use commonware_utils::ordered::{Quorum, Set};
 use prometheus_client::metrics::{
     counter::Counter, family::Family, gauge::Gauge, histogram::Histogram,
 };
 use rand_core::CryptoRngCore;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 use tracing::{debug, info, trace};
 
 /// Tracks the current view, its leader, and whether the voter has
@@ -62,7 +60,7 @@ pub struct Actor<
     skip_timeout: ViewDelta,
     epoch: Epoch,
 
-    mailbox_receiver: mpsc::Receiver<Message<S, D>>,
+    mailbox_receiver: mailbox::Receiver<Message<S, D>>,
 
     added: Counter,
     verified: Counter,
@@ -127,7 +125,10 @@ impl<
         );
         // TODO(#1833): Metrics should use the post-start context
         let clock = Arc::new(context.clone());
-        let (sender, receiver) = mpsc::channel(cfg.mailbox_size);
+        let (sender, receiver) = mailbox::new(
+            context.with_label("mailbox"),
+            NonZeroUsize::new(cfg.mailbox_size).expect("mailbox_size must be non-zero"),
+        );
         (
             Self {
                 context: ContextCell::new(context),
@@ -225,7 +226,7 @@ impl<
                     current: new_current,
                     leader,
                     finalized: new_finalized,
-                    response,
+                    ..
                 } => {
                     let am_leader = self.scheme.me().is_some_and(|me| me == leader);
                     current = Current {
@@ -284,10 +285,10 @@ impl<
                             None
                         }
                     };
-                    if timeout_reason.is_some() {
+                    if let Some(reason) = timeout_reason {
                         current.timed_out = true;
+                        voter.timeout(current.view, reason);
                     }
-                    response.send_lossy(timeout_reason);
 
                     // Setting leader may enable batch verification
                     updated_view = current.view;
@@ -360,9 +361,7 @@ impl<
                         work.entry(view)
                             .or_insert_with(|| self.new_round())
                             .set_notarization(notarization.clone());
-                        voter
-                            .recovered(Certificate::Notarization(notarization))
-                            .await;
+                        voter.recovered(Certificate::Notarization(notarization));
                     }
                     Certificate::Nullification(nullification) => {
                         // Skip if we already have a nullification for this view
@@ -385,9 +384,7 @@ impl<
                         work.entry(view)
                             .or_insert_with(|| self.new_round())
                             .set_nullification(nullification.clone());
-                        voter
-                            .recovered(Certificate::Nullification(nullification))
-                            .await;
+                        voter.recovered(Certificate::Nullification(nullification));
                     }
                     Certificate::Finalization(finalization) => {
                         // Skip if we already have a finalization for this view
@@ -406,9 +403,7 @@ impl<
                         work.entry(view)
                             .or_insert_with(|| self.new_round())
                             .set_finalization(finalization.clone());
-                        voter
-                            .recovered(Certificate::Finalization(finalization))
-                            .await;
+                        voter.recovered(Certificate::Finalization(finalization));
                     }
                 }
 
@@ -464,9 +459,7 @@ impl<
                     // timer. We check after adding because duplicate votes are rejected.
                     if Self::leader_nullified(&current, &work) {
                         current.timed_out = true;
-                        voter
-                            .timeout(current.view, TimeoutReason::LeaderNullify)
-                            .await;
+                        voter.timeout(current.view, TimeoutReason::LeaderNullify);
                     }
                 }
                 updated_view = view;
@@ -481,7 +474,7 @@ impl<
                 if let Some(round) = work.get_mut(&current.view) {
                     if let Some(me) = self.scheme.me() {
                         if let Some(proposal) = round.forward_proposal(me) {
-                            voter.proposal(proposal).await;
+                            voter.proposal(proposal);
                         }
                     }
                 }
@@ -552,27 +545,21 @@ impl<
                     .time_some(|| round.try_construct_notarization(&self.scheme, &self.strategy))
                 {
                     debug!(view = %updated_view, "constructed notarization, forwarding to voter");
-                    voter
-                        .recovered(Certificate::Notarization(notarization))
-                        .await;
+                    voter.recovered(Certificate::Notarization(notarization));
                 }
                 if let Some(nullification) = self
                     .recover_latency
                     .time_some(|| round.try_construct_nullification(&self.scheme, &self.strategy))
                 {
                     debug!(view = %updated_view, "constructed nullification, forwarding to voter");
-                    voter
-                        .recovered(Certificate::Nullification(nullification))
-                        .await;
+                    voter.recovered(Certificate::Nullification(nullification));
                 }
                 if let Some(finalization) = self
                     .recover_latency
                     .time_some(|| round.try_construct_finalization(&self.scheme, &self.strategy))
                 {
                     debug!(view = %updated_view, "constructed finalization, forwarding to voter");
-                    voter
-                        .recovered(Certificate::Finalization(finalization))
-                        .await;
+                    voter.recovered(Certificate::Finalization(finalization));
                 }
 
                 // Drop any rounds that are no longer interesting
