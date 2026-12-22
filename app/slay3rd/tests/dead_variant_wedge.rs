@@ -245,6 +245,9 @@ struct Scenario {
     /// certify latency of slow seats, milliseconds.
     slow_certify_ms: f64,
     certification_timeout: Duration,
+    /// engine mailbox capacity; tiny values saturate mailboxes and
+    /// exercise the overflow policy instead of blocking senders.
+    mailbox_size: usize,
     /// accept certified-but-unexecuted parents (temporary-state verify).
     staged_verify: bool,
     /// number of initial certifications that run at `slow_certify_ms` on
@@ -358,7 +361,7 @@ fn run(scenario: Scenario) -> Vec<Arc<Mutex<Records>>> {
                     reporter: app,
                     strategy: Sequential,
                     partition: v.to_string(),
-                    mailbox_size: 1024,
+                    mailbox_size: scenario.mailbox_size,
                     epoch: Epoch::new(333),
                     leader_timeout: scenario
                         .certification_timeout
@@ -411,6 +414,7 @@ fn dead_variant_wedges_chain() {
         slow_seats: 2,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_millis(500),
+        mailbox_size: 1024,
         staged_verify: false,
         slow_certify_hits: 0,
         run_for: Duration::from_secs(60),
@@ -435,6 +439,7 @@ fn ten_seat_fleet_shape_wedges() {
         slow_seats: 5,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_millis(500),
+        mailbox_size: 1024,
         staged_verify: false,
         slow_certify_hits: 0,
         run_for: Duration::from_secs(60),
@@ -456,6 +461,7 @@ fn healthy_margin_finalizes() {
         slow_seats: 1,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_millis(500),
+        mailbox_size: 1024,
         staged_verify: false,
         slow_certify_hits: 0,
         run_for: Duration::from_secs(60),
@@ -477,6 +483,7 @@ fn certification_timeout_bump_recovers() {
         slow_seats: 2,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_secs(10),
+        mailbox_size: 1024,
         staged_verify: false,
         slow_certify_hits: 0,
         run_for: Duration::from_secs(60),
@@ -501,6 +508,7 @@ fn transient_wedge_strict_gate_stuck() {
         slow_seats: 2,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_millis(500),
+        mailbox_size: 1024,
         staged_verify: false,
         slow_certify_hits: 1,
         run_for: Duration::from_secs(60),
@@ -528,6 +536,7 @@ fn temp_state_verify_recovers_wedge() {
         slow_seats: 2,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_millis(500),
+        mailbox_size: 1024,
         staged_verify: true,
         slow_certify_hits: 1,
         run_for: Duration::from_secs(60),
@@ -553,6 +562,7 @@ fn temp_state_verify_recovers_ten_seat() {
         slow_seats: 5,
         slow_certify_ms: 2000.0,
         certification_timeout: Duration::from_millis(500),
+        mailbox_size: 1024,
         staged_verify: true,
         slow_certify_hits: 1,
         run_for: Duration::from_secs(60),
@@ -560,6 +570,31 @@ fn temp_state_verify_recovers_ten_seat() {
     assert!(
         !records.finalized.is_empty(),
         "fleet-shaped staged verify should finalize through the dead variant: {:?}",
+        records.finalized
+    );
+}
+
+/// Saturation tolerance: identical healthy fleet, but engine mailboxes are
+/// capacity-2. On the pre-backport crate the first flooded mailbox blocks
+/// its sender (`send_lossy` awaits capacity), and the voter<->batcher
+/// circular wait deadlocks consensus outright. With the 2026.5.0 mailbox
+/// backport, enqueue never blocks: overflow messages are pruned by view
+/// priority and the chain must still finalize.
+#[test]
+fn tiny_mailboxes_still_finalize() {
+    let records = merged(Scenario {
+        n: 4,
+        slow_seats: 0,
+        slow_certify_ms: 0.0,
+        certification_timeout: Duration::from_millis(500),
+        mailbox_size: 2,
+        staged_verify: false,
+        slow_certify_hits: 0,
+        run_for: Duration::from_secs(60),
+    });
+    assert!(
+        records.finalized.len() >= 5,
+        "saturated mailboxes must not stall finalization, got {:?}",
         records.finalized
     );
 }
