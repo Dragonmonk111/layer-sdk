@@ -898,7 +898,7 @@ impl<
             .state
             .leader_index(observed_view)
             .expect("leader not set");
-        batcher.update(observed_view, leader, self.state.last_finalized(), None);
+        batcher.update(observed_view, leader, self.state.last_finalized());
 
         // Process messages
         let mut pending_propose: Option<Request<Context<D, S::PublicKey>, D>> = None;
@@ -1161,7 +1161,7 @@ impl<
 
                     // If the leader nullified or is inactive, the batcher will
                     // tell us to reduce the leader timeout to now
-                    batcher.update(current_view, leader, self.state.last_finalized(), None);
+                    batcher.update(current_view, leader, self.state.last_finalized());
                 }
             },
         }
