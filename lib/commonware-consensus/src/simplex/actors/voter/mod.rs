@@ -85,7 +85,7 @@ mod tests {
     use commonware_runtime::{
         deterministic, telemetry::traces::collector::TraceStorage, Clock, Metrics, Quota, Runner,
     };
-    use commonware_utils::{channel::mpsc, sync::Mutex, NZUsize, NZU16};
+    use commonware_utils::{sync::Mutex, NZUsize, NZU16};
     use futures::FutureExt;
     use std::{
         num::{NonZeroU16, NonZeroU32},
@@ -164,7 +164,7 @@ mod tests {
     ) -> (
         Mailbox<S, Sha256Digest>,
         mailbox::Receiver<batcher::Message<S, Sha256Digest>>,
-        mpsc::Receiver<resolver::MailboxMessage<S, Sha256Digest>>,
+        mailbox::Receiver<resolver::MailboxMessage<S, Sha256Digest>>,
         Arc<mocks::relay::Relay<Sha256Digest, S::PublicKey>>,
         mocks::reporter::Reporter<deterministic::Context, S, L, Sha256Digest>,
     )
@@ -215,7 +215,8 @@ mod tests {
         };
         let (voter, mailbox) = Actor::new(context.clone(), voter_cfg);
 
-        let (resolver_sender, resolver_receiver) = mpsc::channel(8);
+        let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_1"), NZUsize!(8));
         let (batcher_sender, batcher_receiver) =
             mailbox::new(context.with_label("batcher_mailbox"), NZUsize!(16));
 
@@ -365,7 +366,8 @@ mod tests {
             let (actor, mut mailbox) = Actor::new(context.clone(), cfg);
 
             // Create a dummy resolver mailbox
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(10);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_2"), NZUsize!(10));
             let resolver = resolver::Mailbox::new(resolver_sender);
 
             // Create a dummy batcher mailbox
@@ -598,7 +600,8 @@ mod tests {
             let (actor, mut mailbox) = Actor::new(context.clone(), voter_config);
 
             // Create a dummy resolver mailbox
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(10);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_3"), NZUsize!(10));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
 
             // Create a dummy batcher mailbox
@@ -1259,7 +1262,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_4"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -1455,7 +1459,8 @@ mod tests {
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
             // Resolver and batcher mailboxes
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_5"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -1658,7 +1663,8 @@ mod tests {
             let (voter, mut mailbox) = Actor::new(context.with_label("voter"), voter_cfg);
 
             // Resolver and batcher mailboxes
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_6"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -1749,7 +1755,8 @@ mod tests {
             let (voter, _mailbox) = Actor::new(context.with_label("voter_restarted"), voter_cfg);
 
             // Resolver and batcher mailboxes
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_7"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox_restart"),
@@ -1895,7 +1902,8 @@ mod tests {
             let cfg = make_cfg(CacheRef::from_pooler(&context, PAGE_SIZE, PAGE_CACHE_SIZE));
             let (voter, mut mailbox) = Actor::new(context.with_label("voter_initial"), cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_8"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
                 NZUsize!(32),
@@ -1938,7 +1946,8 @@ mod tests {
             let cfg = make_cfg(CacheRef::from_pooler(&context, PAGE_SIZE, PAGE_CACHE_SIZE));
             let (voter, mut mailbox) = Actor::new(context.with_label("voter_restarted"), cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_9"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox_restart"),
                 NZUsize!(32),
@@ -2320,7 +2329,8 @@ mod tests {
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
             // Resolver and batcher mailboxes
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(2);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_10"), NZUsize!(2));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -2540,7 +2550,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_11"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -2748,7 +2759,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_12"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -2926,7 +2938,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_13"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -3290,7 +3303,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_14"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
@@ -3586,7 +3600,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.with_label("voter"), voter_cfg);
 
-            let (resolver_sender, _) = mpsc::channel(8);
+            let (resolver_sender, _) =
+            mailbox::new(context.with_label("resolver_mailbox_18"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
                 NZUsize!(8),
@@ -3719,7 +3734,8 @@ mod tests {
             };
             let (voter, _mailbox) = Actor::new(context.with_label("voter_restarted"), voter_cfg);
 
-            let (resolver_sender, _) = mpsc::channel(8);
+            let (resolver_sender, _) =
+            mailbox::new(context.with_label("resolver_mailbox_19"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox_restart"),
                 NZUsize!(8),
@@ -3855,7 +3871,8 @@ mod tests {
             };
             let (actor, mut mailbox) = Actor::new(context.clone(), cfg);
 
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(10);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_15"), NZUsize!(10));
             let resolver = resolver::Mailbox::new(resolver_sender);
 
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
@@ -4053,7 +4070,8 @@ mod tests {
             };
             let (actor, mut mailbox) = Actor::new(context.clone(), cfg);
 
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(10);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_16"), NZUsize!(10));
             let resolver = resolver::Mailbox::new(resolver_sender);
 
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
@@ -5014,7 +5032,8 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.with_label("voter_cancel"), voter_cfg);
 
-            let (resolver_sender, _resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, _resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_17"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox"),
                 NZUsize!(8),
@@ -5127,7 +5146,8 @@ mod tests {
             };
             let (voter, _mailbox) = Actor::new(context.with_label("voter_restarted"), voter_cfg);
 
-            let (resolver_sender, mut resolver_receiver) = mpsc::channel(8);
+            let (resolver_sender, resolver_receiver) =
+            mailbox::new(context.with_label("resolver_mailbox_18"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox_restart"),
                 NZUsize!(8),
