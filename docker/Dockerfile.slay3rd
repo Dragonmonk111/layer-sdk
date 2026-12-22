@@ -41,6 +41,10 @@ COPY lib/commonware-storage/src /myapp/lib/commonware-storage/src
 COPY lib/commonware-consensus/Cargo.toml /myapp/lib/commonware-consensus/Cargo.toml
 COPY lib/commonware-consensus/src /myapp/lib/commonware-consensus/src
 
+# commonware-actor vendored at 2026.5.0 (mailbox backport) — overflow-policy
+# mailboxes with notarized-quorum pruning; the circular-wait deadlock fix.
+COPY lib/commonware-actor /myapp/lib/commonware-actor
+
 # Vendored sriracha-mayo patch (march pinned — see Cargo.toml [patch.crates-io])
 COPY lib/sriracha-mayo /myapp/lib/sriracha-mayo
 
