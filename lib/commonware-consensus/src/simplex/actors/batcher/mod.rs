@@ -37,6 +37,7 @@ mod tests {
         simplex::{
             actors::voter,
             elector::RoundRobin,
+            metrics::TimeoutReason,
             mocks, quorum,
             scheme::{
                 bls12381_multisig,
@@ -68,11 +69,64 @@ mod tests {
     };
     use commonware_parallel::Sequential;
     use commonware_runtime::{deterministic, Clock, Metrics, Quota, Runner};
-    use commonware_utils::channel::mpsc;
-    use std::{num::NonZeroU32, time::Duration};
+    use commonware_actor::mailbox;
+    use std::{
+        num::{NonZeroU32, NonZeroUsize},
+        time::Duration,
+    };
 
     /// Default rate limit set high enough to not interfere with normal operation
     const TEST_QUOTA: Quota = Quota::per_second(NonZeroU32::MAX);
+
+    /// Wait for a timeout message for `expected_view` to arrive at the voter
+    /// mailbox (skipping any other messages).
+    ///
+    /// Replaces the pre-backport synchronization the `batcher.update()` oneshot
+    /// reply provided: the batcher now fire-and-forgets `voter::Message::Timeout`
+    /// instead of returning the nullify decision to the caller.
+    async fn expect_timeout<S: Scheme<Sha256Digest>>(
+        context: &mut deterministic::Context,
+        voter_receiver: &mut mailbox::Receiver<voter::Message<S, Sha256Digest>>,
+        expected_view: View,
+        expected_reason: TimeoutReason,
+    ) {
+        loop {
+            select! {
+                message = voter_receiver.recv() => match message {
+                    Some(voter::Message::Timeout(view, reason)) => {
+                        assert_eq!(view, expected_view);
+                        assert_eq!(reason, expected_reason);
+                        break;
+                    }
+                    Some(_) => {}
+                    None => panic!("voter receiver closed"),
+                },
+                _ = context.sleep(Duration::from_millis(100)) => {
+                    panic!("timed out waiting for voter timeout");
+                },
+            }
+        }
+    }
+
+    /// Assert that no timeout message arrives at the voter mailbox within a
+    /// small window (skipping any other messages).
+    async fn expect_no_timeout<S: Scheme<Sha256Digest>>(
+        context: &mut deterministic::Context,
+        voter_receiver: &mut mailbox::Receiver<voter::Message<S, Sha256Digest>>,
+    ) {
+        loop {
+            select! {
+                message = voter_receiver.recv() => match message {
+                    Some(voter::Message::Timeout(view, reason)) => {
+                        panic!("unexpected voter timeout for view {view}: {reason:?}");
+                    }
+                    Some(_) => {}
+                    None => panic!("voter receiver closed"),
+                },
+                _ = context.sleep(Duration::from_millis(50)) => break,
+            }
+        }
+    }
 
     fn build_notarization<S: Scheme<Sha256Digest>>(
         schemes: &[S],
@@ -170,7 +224,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -202,8 +259,10 @@ mod tests {
 
             // Initialize batcher
             let view = View::new(1);
-            let nullify = batcher_mailbox.update(view, Participant::new(0), View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, Participant::new(0), View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Build certificates
             let round = Round::new(epoch, view);
@@ -335,7 +394,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to.
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -367,10 +429,10 @@ mod tests {
 
             // Initialize batcher at target view.
             let target_view = View::new(1);
-            let nullify = batcher_mailbox
-                .update(target_view, Participant::new(0), View::zero())
-                .await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(target_view, Participant::new(0), View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Build certificates for the same target view.
             let round = Round::new(epoch, target_view);
@@ -395,10 +457,10 @@ mod tests {
             );
 
             // Simulate voter-driven view advance after nullification to V+1.
-            let nullify = batcher_mailbox
-                .update(target_view.next(), Participant::new(1), View::zero())
-                .await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(target_view.next(), Participant::new(1), View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Send old notarization for V after moving current view forward.
             injector_sender
@@ -493,7 +555,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -529,8 +594,10 @@ mod tests {
             // (so we can test leader proposal forwarding when vote arrives from network)
             let view = View::new(1);
             let leader = Participant::new(1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, leader, View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Build proposal and votes
             let round = Round::new(epoch, view);
@@ -555,9 +622,7 @@ mod tests {
 
             // Send our own vote via constructed message
             let our_vote = Notarize::sign(&schemes[0], proposal.clone()).unwrap();
-            batcher_mailbox
-                .constructed(Vote::Notarize(our_vote))
-                .await;
+            batcher_mailbox.constructed(Vote::Notarize(our_vote));
 
             // Give network time to deliver and batcher time to process
             context.sleep(Duration::from_millis(100)).await;
@@ -641,7 +706,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -687,8 +755,10 @@ mod tests {
             // Initialize batcher with view 1, participant 1 as leader
             let view = View::new(1);
             let leader = Participant::new(1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, leader, View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Build proposal, votes, and certificate
             let round = Round::new(epoch, view);
@@ -713,7 +783,7 @@ mod tests {
 
             // Send our own vote
             let our_vote = Notarize::sign(&schemes[0], proposal.clone()).unwrap();
-            batcher_mailbox.constructed(Vote::Notarize(our_vote)).await;
+            batcher_mailbox.constructed(Vote::Notarize(our_vote));
 
             // Give network time to deliver votes
             context.sleep(Duration::from_millis(50)).await;
@@ -834,7 +904,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -869,8 +942,10 @@ mod tests {
             // Initialize batcher with view 1, participant 1 as leader
             let view = View::new(1);
             let leader = Participant::new(1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, leader, View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Build TWO different proposals for the same view
             let round = Round::new(epoch, view);
@@ -939,9 +1014,7 @@ mod tests {
             // Now send 4 more votes for proposal_a (from participants 0,2,3,4)
             // Participant 0 is us, use constructed
             let our_vote = Notarize::sign(&schemes[0], proposal_a.clone()).unwrap();
-            batcher_mailbox
-                .constructed(Vote::Notarize(our_vote))
-                .await;
+            batcher_mailbox.constructed(Vote::Notarize(our_vote));
 
             // Participants 6 hasn't voted yet - use them for proposal_a
             let vote6 = Notarize::sign(&schemes[6], proposal_a.clone()).unwrap();
@@ -1046,7 +1119,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -1075,8 +1151,7 @@ mod tests {
             // We (participant 0) are NOT the leader
             let view = View::new(1);
             let leader = Participant::new(1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, leader, View::zero(), None);
 
             // Give time for update to process
             context.sleep(Duration::from_millis(10)).await;
@@ -1175,7 +1250,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -1221,8 +1299,7 @@ mod tests {
 
             // Now set the leader - this should cause the proposal to be forwarded
             let leader = Participant::new(1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, leader, View::zero(), None);
 
             // Give time for batcher to process
             context.sleep(Duration::from_millis(50)).await;
@@ -1306,7 +1383,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, _voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) =
@@ -1331,23 +1411,30 @@ mod tests {
             // Start the batcher
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
+            // BACKPORT-TODO: the pre-backport test read the nullify decision off the
+            // `batcher.update()` oneshot reply. The mailbox migration made `update`
+            // fire-and-forget; the decision now reaches the voter asynchronously as
+            // `voter::Message::Timeout`. Assertions below are preserved by observing
+            // (or ruling out) that message instead of the reply value.
+            let mut voter_receiver = _voter_receiver;
+
             // Test 1: Early views (before skip_timeout) should always return active
             // Views 1 through skip_timeout-1 are before the threshold
             let leader = Participant::new(1);
             for v in 1..skip_timeout {
                 let view = View::new(v);
-                let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-                assert!(nullify.is_none(), "view {v} should be active (before skip_timeout)");
+                batcher_mailbox.update(view, leader, View::zero(), None);
+                // view {v} should be active (before skip_timeout): no timeout fired
+                expect_no_timeout(&mut context, &mut voter_receiver).await;
             }
 
             // Test 2: At view skip_timeout, we now have skip_timeout entries (views 1-5)
             // and the leader hasn't voted, so they should be marked inactive
             let view = View::new(skip_timeout);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(
-                nullify.is_some(),
-                "view {skip_timeout} should be inactive (leader hasn't voted in {skip_timeout} views)"
-            );
+            batcher_mailbox.update(view, leader, View::zero(), None);
+            // view {skip_timeout} should be inactive (leader hasn't voted in {skip_timeout} views)
+            expect_timeout(&mut context, &mut voter_receiver, view, TimeoutReason::Inactivity)
+                .await;
 
             // Test 3: Send a vote from the leader for the current view (view 5)
             let round = Round::new(epoch, view);
@@ -1368,35 +1455,25 @@ mod tests {
             // Test 4: Advance to view skip_timeout + 1 (view 6)
             // Leader voted in view 5, which is in the recent window, so should be active
             let view = View::new(skip_timeout + 1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(
-                nullify.is_none(),
-                "view {} should be active (leader voted in view {})",
-                skip_timeout + 1,
-                skip_timeout
-            );
+            batcher_mailbox.update(view, leader, View::zero(), None);
+            // view skip_timeout + 1 should be active (leader voted in view skip_timeout)
+            expect_no_timeout(&mut context, &mut voter_receiver).await;
 
             // Test 5: Jump far ahead to create a gap in recent views
             // Skip from view 6 to view 100 (this creates a gap where we don't have
             // data for views 7-99). The activity check looks at the last skip_timeout
             // rounds we have data for, so the leader's vote in view 5 is still visible.
             let view = View::new(100);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(
-                nullify.is_none(),
-                "view 100 should be active (leader voted in view 5, still in last {skip_timeout} rounds)"
-            );
+            batcher_mailbox.update(view, leader, View::zero(), None);
+            // view 100 should be active (leader voted in view 5, still in last skip_timeout rounds)
+            expect_no_timeout(&mut context, &mut voter_receiver).await;
 
             // Test 6: local leader inactivity should not trigger a fast-timeout hint.
             let self_leader = Participant::new(0);
             let view = View::new(101);
-            let nullify = batcher_mailbox
-                .update(view, self_leader, View::zero())
-                .await;
-            assert!(
-                nullify.is_none(),
-                "local leader inactivity should be suppressed"
-            );
+            batcher_mailbox.update(view, self_leader, View::zero(), None);
+            // local leader inactivity should be suppressed
+            expect_no_timeout(&mut context, &mut voter_receiver).await;
         });
     }
 
@@ -1463,7 +1540,10 @@ mod tests {
             let (batcher, mut batcher_mailbox) = Actor::new(context.clone(), batcher_cfg);
 
             let (voter_sender, _voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -1495,10 +1575,19 @@ mod tests {
 
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
+            // BACKPORT-TODO: the pre-backport test read the nullify decision off the
+            // `batcher.update()` oneshot reply. The mailbox migration made `update`
+            // fire-and-forget; the decision now reaches the voter asynchronously as
+            // `voter::Message::Timeout`. The final assertion is preserved by ruling
+            // out a timeout for the new view (after draining stale timeouts fired
+            // for view `skip_timeout` itself: inactivity on view entry, then the
+            // leader-nullify fast path when the nullify vote arrives).
+            let mut voter_receiver = _voter_receiver;
+
             let leader = Participant::new(1);
             for v in 1..=skip_timeout {
                 let view = View::new(v);
-                let _ = batcher_mailbox.update(view, leader, View::zero()).await;
+                batcher_mailbox.update(view, leader, View::zero(), None);
             }
 
             // Send a nullify vote from the leader in view skip_timeout.
@@ -1515,15 +1604,15 @@ mod tests {
 
             context.sleep(Duration::from_millis(50)).await;
 
+            // Drain any stale timeouts for view `skip_timeout` (see note above) so
+            // only a timeout for the next view can be observed below.
+            while voter_receiver.try_recv().is_ok() {}
+
             // Nullify-only activity should still count as activity for skip-timeout.
             let next_view = View::new(skip_timeout + 1);
-            let nullify = batcher_mailbox
-                .update(next_view, leader, View::zero())
-                .await;
-            assert!(
-                nullify.is_none(),
-                "leader should remain active with nullify activity"
-            );
+            batcher_mailbox.update(next_view, leader, View::zero(), None);
+            // leader should remain active with nullify activity: no timeout fired
+            expect_no_timeout(&mut context, &mut voter_receiver).await;
         });
     }
 
@@ -1589,7 +1678,10 @@ mod tests {
             let (batcher, mut batcher_mailbox) = Actor::new(context.clone(), batcher_cfg);
 
             let (voter_sender, _voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -1625,10 +1717,15 @@ mod tests {
 
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
+            // BACKPORT-TODO: the pre-backport test read the nullify decision off the
+            // `batcher.update()` oneshot reply. The mailbox migration made `update`
+            // fire-and-forget; the decision now reaches the voter asynchronously as
+            // `voter::Message::Timeout`. The assertion is preserved by observing
+            // that message instead of the reply value.
+            let mut voter_receiver = _voter_receiver;
+
             // Enter view 1 first.
-            let _ = batcher_mailbox
-                .update(View::new(1), Participant::new(1), View::zero())
-                .await;
+            batcher_mailbox.update(View::new(1), Participant::new(1), View::zero(), None);
 
             // Buffer a leader nullify for view 2 while current is still view 1.
             let buffered_view = View::new(2);
@@ -1649,15 +1746,17 @@ mod tests {
                 .unwrap();
             context.sleep(Duration::from_millis(50)).await;
 
-            // Move current view to 2 with that same leader; this should fast-path timeout by
-            // reporting the leader as inactive in the update response.
-            let nullify = batcher_mailbox
-                .update(buffered_view, leader_idx, View::zero())
-                .await;
-            assert!(
-                nullify.is_some(),
-                "buffered leader nullify should skip timeout on view entry"
-            );
+            // Move current view to 2 with that same leader; this should fast-path timeout,
+            // reported to the voter as a timeout message on view entry.
+            batcher_mailbox.update(buffered_view, leader_idx, View::zero(), None);
+            // buffered leader nullify should skip timeout on view entry
+            expect_timeout(
+                &mut context,
+                &mut voter_receiver,
+                buffered_view,
+                TimeoutReason::LeaderNullify,
+            )
+            .await;
         });
     }
 
@@ -1723,7 +1822,10 @@ mod tests {
             let (batcher, mut batcher_mailbox) = Actor::new(context.clone(), batcher_cfg);
 
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -1760,9 +1862,10 @@ mod tests {
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
             let current_view = View::new(2);
-            let _ = batcher_mailbox
-                .update(current_view, leader, View::zero())
-                .await;
+            batcher_mailbox.update(current_view, leader, View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             let wrong_view = current_view.next();
             let leader_nullify = Nullify::sign::<Sha256Digest>(
@@ -1860,7 +1963,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -1906,8 +2012,10 @@ mod tests {
             let view2 = View::new(2);
             let leader = Participant::new(1);
 
-            let nullify = batcher_mailbox.update(view1, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view1, leader, View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Part 1: Send NOTARIZE votes for view 1 (above finalized=0, should succeed)
             let round1 = Round::new(epoch, view1);
@@ -1928,9 +2036,7 @@ mod tests {
 
             // Send our own notarize vote for view 1 via constructed
             let our_notarize = Notarize::sign(&schemes[0], proposal1.clone()).unwrap();
-            batcher_mailbox
-                .constructed(Vote::Notarize(our_notarize))
-                .await;
+            batcher_mailbox.constructed(Vote::Notarize(our_notarize));
 
             // Should receive a notarization certificate (view 1 is above finalized=0)
             loop {
@@ -1952,8 +2058,12 @@ mod tests {
             // Part 2: Advance finalized to view 2
             // Now test NOTARIZE votes for view 2 which should NOT be processed (at finalized=2)
             let view3 = View::new(3);
-            let nullify = batcher_mailbox.update(view3, leader, view2).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view3, leader, view2, None);
+
+            // Give time for update to process (previously synchronized by the update reply);
+            // ordering matters here: the finalized floor must be set before the view-2
+            // votes below arrive, or they would incorrectly be verified.
+            context.sleep(Duration::from_millis(10)).await;
 
             // Send NOTARIZE votes for view 2 (now at finalized=2, should NOT succeed)
             let round2 = Round::new(epoch, view2);
@@ -1974,9 +2084,7 @@ mod tests {
 
             // Send our own notarize vote for view 2 via constructed
             let our_notarize2 = Notarize::sign(&schemes[0], proposal2.clone()).unwrap();
-            batcher_mailbox
-                .constructed(Vote::Notarize(our_notarize2))
-                .await;
+            batcher_mailbox.constructed(Vote::Notarize(our_notarize2));
 
             // Should NOT receive any certificate for the finalized view
             select! {
@@ -2071,7 +2179,10 @@ mod tests {
 
             // Create voter mailbox for batcher to send to
             let (voter_sender, mut voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -2115,8 +2226,10 @@ mod tests {
             // Initialize batcher with view 5, participant 1 as leader
             let view = View::new(5);
             let leader = Participant::new(1);
-            let nullify = batcher_mailbox.update(view, leader, View::zero()).await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, leader, View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             // Build proposal and send enough votes to reach quorum
             let round = Round::new(epoch, view);
@@ -2139,9 +2252,7 @@ mod tests {
 
             // Send our own vote to complete the quorum
             let our_vote = Notarize::sign(&schemes[0], proposal.clone()).unwrap();
-            batcher_mailbox
-                .constructed(Vote::Notarize(our_vote))
-                .await;
+            batcher_mailbox.constructed(Vote::Notarize(our_vote));
 
             // Give network time to deliver and batcher time to process and construct certificate
             context.sleep(Duration::from_millis(100)).await;
@@ -2290,7 +2401,10 @@ mod tests {
             let (batcher, mut batcher_mailbox) = Actor::new(context.clone(), batcher_cfg);
 
             let (voter_sender, _voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -2324,10 +2438,10 @@ mod tests {
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
             let view = View::new(1);
-            let nullify = batcher_mailbox
-                .update(view, Participant::new(1), View::zero())
-                .await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, Participant::new(1), View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             let round = Round::new(epoch, view);
             let proposal = Proposal::new(round, View::zero(), Sha256::hash(b"test_payload"));
@@ -2507,7 +2621,10 @@ mod tests {
             let (batcher, mut batcher_mailbox) = Actor::new(context.clone(), batcher_cfg);
 
             let (voter_sender, _voter_receiver) =
-                mpsc::channel::<voter::Message<S, Sha256Digest>>(1024);
+                mailbox::new::<voter::Message<S, Sha256Digest>>(
+                    context.with_label("voter_mailbox"),
+                    NonZeroUsize::new(1024).unwrap(),
+                );
             let voter_mailbox = voter::Mailbox::new(voter_sender);
 
             let (_vote_sender, vote_receiver) = oracle
@@ -2541,10 +2658,10 @@ mod tests {
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
             let view = View::new(1);
-            let nullify = batcher_mailbox
-                .update(view, Participant::new(1), View::zero())
-                .await;
-            assert!(nullify.is_none());
+            batcher_mailbox.update(view, Participant::new(1), View::zero(), None);
+
+            // Give time for update to process (previously synchronized by the update reply)
+            context.sleep(Duration::from_millis(10)).await;
 
             let round = Round::new(epoch, view);
             let proposal1 = Proposal::new(round, View::zero(), Sha256::hash(b"payload1"));

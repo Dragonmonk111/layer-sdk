@@ -62,6 +62,9 @@ default-features = false
 [dependencies.cfg-if]
 version = "1.0.0"
 
+[dependencies.commonware-actor]
+version = "2026.5.0"
+
 [dependencies.commonware-broadcast]
 version = "2026.3.0"
 
