@@ -361,7 +361,10 @@ fn run(scenario: Scenario) -> Vec<Arc<Mutex<Records>>> {
                     reporter: app,
                     strategy: Sequential,
                     partition: v.to_string(),
-                    mailbox_size: scenario.mailbox_size,
+                    mailbox_size: std::env::var("WEDGE_MAILBOX_SIZE")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(scenario.mailbox_size),
                     epoch: Epoch::new(333),
                     leader_timeout: scenario
                         .certification_timeout
