@@ -12,6 +12,7 @@ use crate::{
     Epochable, Viewable,
 };
 use bytes::Bytes;
+use commonware_actor::mailbox;
 use commonware_codec::{Decode, Encode};
 use commonware_cryptography::Digest;
 use commonware_macros::select_loop;
@@ -25,7 +26,7 @@ use commonware_utils::{
     sequence::U64,
 };
 use rand_core::CryptoRngCore;
-use std::time::Duration;
+use std::{num::NonZeroUsize, time::Duration};
 use tracing::debug;
 
 /// Requests are made concurrently to multiple peers.
@@ -47,7 +48,7 @@ pub struct Actor<
 
     state: State<S, D>,
 
-    mailbox_receiver: mpsc::Receiver<MailboxMessage<S, D>>,
+    mailbox_receiver: mailbox::Receiver<MailboxMessage<S, D>>,
 }
 
 impl<
@@ -59,7 +60,10 @@ impl<
     > Actor<E, S, B, D, T>
 {
     pub fn new(context: E, cfg: Config<S, B, T>) -> (Self, Mailbox<S, D>) {
-        let (sender, receiver) = mpsc::channel(cfg.mailbox_size);
+        let (sender, receiver) = mailbox::new(
+            context.with_label("mailbox"),
+            NonZeroUsize::new(cfg.mailbox_size).expect("mailbox_size must be non-zero"),
+        );
         (
             Self {
                 context: ContextCell::new(context),
