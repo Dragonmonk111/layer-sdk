@@ -259,7 +259,7 @@ mod tests {
 
             // Initialize batcher
             let view = View::new(1);
-            batcher_mailbox.update(view, Participant::new(0), View::zero(), None);
+            batcher_mailbox.update(view, Participant::new(0), View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -429,7 +429,7 @@ mod tests {
 
             // Initialize batcher at target view.
             let target_view = View::new(1);
-            batcher_mailbox.update(target_view, Participant::new(0), View::zero(), None);
+            batcher_mailbox.update(target_view, Participant::new(0), View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -457,7 +457,7 @@ mod tests {
             );
 
             // Simulate voter-driven view advance after nullification to V+1.
-            batcher_mailbox.update(target_view.next(), Participant::new(1), View::zero(), None);
+            batcher_mailbox.update(target_view.next(), Participant::new(1), View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -594,7 +594,7 @@ mod tests {
             // (so we can test leader proposal forwarding when vote arrives from network)
             let view = View::new(1);
             let leader = Participant::new(1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -755,7 +755,7 @@ mod tests {
             // Initialize batcher with view 1, participant 1 as leader
             let view = View::new(1);
             let leader = Participant::new(1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -942,7 +942,7 @@ mod tests {
             // Initialize batcher with view 1, participant 1 as leader
             let view = View::new(1);
             let leader = Participant::new(1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -1151,7 +1151,7 @@ mod tests {
             // We (participant 0) are NOT the leader
             let view = View::new(1);
             let leader = Participant::new(1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
 
             // Give time for update to process
             context.sleep(Duration::from_millis(10)).await;
@@ -1299,7 +1299,7 @@ mod tests {
 
             // Now set the leader - this should cause the proposal to be forwarded
             let leader = Participant::new(1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
 
             // Give time for batcher to process
             context.sleep(Duration::from_millis(50)).await;
@@ -1423,7 +1423,7 @@ mod tests {
             let leader = Participant::new(1);
             for v in 1..skip_timeout {
                 let view = View::new(v);
-                batcher_mailbox.update(view, leader, View::zero(), None);
+                batcher_mailbox.update(view, leader, View::zero());
                 // view {v} should be active (before skip_timeout): no timeout fired
                 expect_no_timeout(&mut context, &mut voter_receiver).await;
             }
@@ -1431,7 +1431,7 @@ mod tests {
             // Test 2: At view skip_timeout, we now have skip_timeout entries (views 1-5)
             // and the leader hasn't voted, so they should be marked inactive
             let view = View::new(skip_timeout);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
             // view {skip_timeout} should be inactive (leader hasn't voted in {skip_timeout} views)
             expect_timeout(&mut context, &mut voter_receiver, view, TimeoutReason::Inactivity)
                 .await;
@@ -1455,7 +1455,7 @@ mod tests {
             // Test 4: Advance to view skip_timeout + 1 (view 6)
             // Leader voted in view 5, which is in the recent window, so should be active
             let view = View::new(skip_timeout + 1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
             // view skip_timeout + 1 should be active (leader voted in view skip_timeout)
             expect_no_timeout(&mut context, &mut voter_receiver).await;
 
@@ -1464,14 +1464,14 @@ mod tests {
             // data for views 7-99). The activity check looks at the last skip_timeout
             // rounds we have data for, so the leader's vote in view 5 is still visible.
             let view = View::new(100);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
             // view 100 should be active (leader voted in view 5, still in last skip_timeout rounds)
             expect_no_timeout(&mut context, &mut voter_receiver).await;
 
             // Test 6: local leader inactivity should not trigger a fast-timeout hint.
             let self_leader = Participant::new(0);
             let view = View::new(101);
-            batcher_mailbox.update(view, self_leader, View::zero(), None);
+            batcher_mailbox.update(view, self_leader, View::zero());
             // local leader inactivity should be suppressed
             expect_no_timeout(&mut context, &mut voter_receiver).await;
         });
@@ -1587,7 +1587,7 @@ mod tests {
             let leader = Participant::new(1);
             for v in 1..=skip_timeout {
                 let view = View::new(v);
-                batcher_mailbox.update(view, leader, View::zero(), None);
+                batcher_mailbox.update(view, leader, View::zero());
             }
 
             // Send a nullify vote from the leader in view skip_timeout.
@@ -1610,7 +1610,7 @@ mod tests {
 
             // Nullify-only activity should still count as activity for skip-timeout.
             let next_view = View::new(skip_timeout + 1);
-            batcher_mailbox.update(next_view, leader, View::zero(), None);
+            batcher_mailbox.update(next_view, leader, View::zero());
             // leader should remain active with nullify activity: no timeout fired
             expect_no_timeout(&mut context, &mut voter_receiver).await;
         });
@@ -1725,7 +1725,7 @@ mod tests {
             let mut voter_receiver = _voter_receiver;
 
             // Enter view 1 first.
-            batcher_mailbox.update(View::new(1), Participant::new(1), View::zero(), None);
+            batcher_mailbox.update(View::new(1), Participant::new(1), View::zero());
 
             // Buffer a leader nullify for view 2 while current is still view 1.
             let buffered_view = View::new(2);
@@ -1748,7 +1748,7 @@ mod tests {
 
             // Move current view to 2 with that same leader; this should fast-path timeout,
             // reported to the voter as a timeout message on view entry.
-            batcher_mailbox.update(buffered_view, leader_idx, View::zero(), None);
+            batcher_mailbox.update(buffered_view, leader_idx, View::zero());
             // buffered leader nullify should skip timeout on view entry
             expect_timeout(
                 &mut context,
@@ -1862,7 +1862,7 @@ mod tests {
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
             let current_view = View::new(2);
-            batcher_mailbox.update(current_view, leader, View::zero(), None);
+            batcher_mailbox.update(current_view, leader, View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -2012,7 +2012,7 @@ mod tests {
             let view2 = View::new(2);
             let leader = Participant::new(1);
 
-            batcher_mailbox.update(view1, leader, View::zero(), None);
+            batcher_mailbox.update(view1, leader, View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -2058,7 +2058,7 @@ mod tests {
             // Part 2: Advance finalized to view 2
             // Now test NOTARIZE votes for view 2 which should NOT be processed (at finalized=2)
             let view3 = View::new(3);
-            batcher_mailbox.update(view3, leader, view2, None);
+            batcher_mailbox.update(view3, leader, view2);
 
             // Give time for update to process (previously synchronized by the update reply);
             // ordering matters here: the finalized floor must be set before the view-2
@@ -2226,7 +2226,7 @@ mod tests {
             // Initialize batcher with view 5, participant 1 as leader
             let view = View::new(5);
             let leader = Participant::new(1);
-            batcher_mailbox.update(view, leader, View::zero(), None);
+            batcher_mailbox.update(view, leader, View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -2438,7 +2438,7 @@ mod tests {
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
             let view = View::new(1);
-            batcher_mailbox.update(view, Participant::new(1), View::zero(), None);
+            batcher_mailbox.update(view, Participant::new(1), View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
@@ -2658,7 +2658,7 @@ mod tests {
             batcher.start(voter_mailbox, vote_receiver, certificate_receiver);
 
             let view = View::new(1);
-            batcher_mailbox.update(view, Participant::new(1), View::zero(), None);
+            batcher_mailbox.update(view, Participant::new(1), View::zero());
 
             // Give time for update to process (previously synchronized by the update reply)
             context.sleep(Duration::from_millis(10)).await;
