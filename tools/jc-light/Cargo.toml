@@ -1,0 +1,41 @@
+[package]
+name = "jc-light"
+description = "Tier-2 light client: independent certificate-following verifier (Pi-5 class)"
+version = { workspace = true }
+license = { workspace = true }
+edition = { workspace = true }
+
+[[bin]]
+name = "jc-light"
+path = "src/main.rs"
+
+[dependencies]
+slay3rd = { path = "../../app/slay3rd" }
+layer-proto = { workspace = true, features = ["client"] }
+tonic = { workspace = true }
+
+commonware-consensus = { workspace = true }
+commonware-cryptography = { workspace = true }
+commonware-codec = { workspace = true }
+commonware-utils = { workspace = true }
+commonware-parallel = { workspace = true }
+
+tokio = { workspace = true, features = ["time", "fs", "io-util"] }
+futures = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+bincode = { workspace = true }
+anyhow = { workspace = true }
+bytes = { workspace = true }
+
+[dev-dependencies]
+# Test-kit committee fabrication: deterministic key/share generation,
+# mirroring the proven pattern in app/slay3rd/src/finality.rs tests.
+rand = "0.8"
+rand_chacha = "0.3"
+commonware-math = { workspace = true }

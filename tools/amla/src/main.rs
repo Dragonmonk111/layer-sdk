@@ -1,0 +1,331 @@
+//! amla — the Agentic Medical Library of Alexandria (Rust binary).
+//!
+//! Three living memories (patient-state, literature, evidence) around the
+//! clinical-evidence corpus, producing signed, hash-committed evidence
+//! packs and bundles that are independently recomputable and byte-compatible
+//! with the Python evidence layer's conventions.
+//!
+//!   amla index [--verify]         build/verify the literature index
+//!   amla pack <case.json> [--key agent.key] [--out packs/]
+//!   amla all [--key agent.key] [--out alex-out/]
+//!   amla verify-pack <pack.json>
+//!   amla calibrate [--window N] [--out reports/]
+
+mod calibrate;
+mod canon;
+mod events;
+mod index;
+mod moult;
+mod pack;
+mod patient;
+mod retrieve;
+mod version;
+
+use anyhow::Result;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub fn corpus_home() -> PathBuf {
+    std::env::var("ALEXANDRIA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from(r"C:\tmp\junoclaw\tools\clinical-evidence"))
+}
+
+pub fn corpus_dir() -> PathBuf {
+    corpus_home().join("guidelines")
+}
+
+fn now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+}
+
+fn usage() -> ! {
+    eprintln!("{}", env!("CARGO_PKG_DESCRIPTION"));
+    eprintln!();
+    eprintln!("  amla index [--verify]");
+    eprintln!("  amla pack <case.json> [--key agent.key] [--out packs/]");
+    eprintln!("  amla all [--key agent.key] [--out alex-out/]");
+    eprintln!("  amla verify-pack <pack.json>");
+    eprintln!("  amla calibrate [--responses responses.jsonl] [--packs packs/] [--window N] [--out reports/]");
+    eprintln!("  amla thresholds show|propose [--rules rules.json] [--report report.json] [--rationale text]");
+    eprintln!("  amla moult <bundle.json|pack.json> [--refs id1,id2] [--contract <addr>]");
+    std::process::exit(2);
+}
+
+fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        usage();
+    }
+    let cmd = args[0].as_str();
+    let flag = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .map(|i| args.get(i + 1).cloned())
+            .flatten()
+    };
+    let has = |name: &str| args.iter().any(|a| a == name);
+
+    match cmd {
+        "index" => {
+            let home = corpus_home();
+            let idx =
+                index::build_lit_index(&corpus_dir(), &home.join("index/lit-index.json"), false)?;
+            println!(
+                "index built: {} docs, root {}...",
+                idx["docs"].as_object().unwrap().len(),
+                &idx["index_root"].as_str().unwrap()[..16]
+            );
+            if has("--verify") {
+                index::load_lit_index(&home.join("index/lit-index.json"), &corpus_dir())?;
+                println!("index verify PASS (hashes match corpus)");
+            }
+            for (name, entry) in idx["docs"].as_object().unwrap() {
+                if entry["roles"]
+                    .as_object()
+                    .map(|r| r.is_empty())
+                    .unwrap_or(true)
+                {
+                    println!("  UNTAGGED (add roles/concepts): {name}");
+                }
+            }
+        }
+        "pack" => {
+            let case_path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let case: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(case_path)?)?;
+            let key = flag("--key")
+                .map(|p| canon::load_signing_key(&p))
+                .transpose()?;
+            let pack = pack::build_evidence_pack(
+                &case,
+                key.as_ref(),
+                &corpus_dir(),
+                &corpus_home().join("index/lit-index.json"),
+                &corpus_home().join("index/scenario-registry.json"),
+                &corpus_home().join("cases"),
+                &corpus_home().join("memory"),
+            )?;
+            let out = flag("--out")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| corpus_home().join("packs"));
+            std::fs::create_dir_all(&out)?;
+            std::fs::write(
+                out.join(format!("{}.pack.json", case["case_id"].as_str().unwrap())),
+                serde_json::to_string_pretty(&pack)?,
+            )?;
+            println!(
+                "pack {}: hash {}... completeness {}",
+                case["case_id"].as_str().unwrap(),
+                &pack["pack_hash"].as_str().unwrap()[..16],
+                pack["completeness"]["verdict"].as_str().unwrap()
+            );
+        }
+        "all" => {
+            let key_path = flag("--key").unwrap_or_else(|| usage());
+            let key = canon::load_signing_key(&key_path)?;
+            let out = flag("--out")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| corpus_home().join("alex-out"));
+            let packs_dir = corpus_home().join("packs");
+            let mut files: Vec<PathBuf> = std::fs::read_dir(corpus_home().join("cases"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    let n = p.file_name().unwrap().to_string_lossy();
+                    n.starts_with("icu-") && n.ends_with(".json")
+                })
+                .collect();
+            files.sort();
+            for f in files {
+                let case: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&f)?)?;
+                let (bundle, pack) =
+                    pack::produce_alexandria_bundle(&case, &key, &out, &packs_dir, &corpus_dir())?;
+                let cert = &pack["completeness"];
+                println!("\n=== {} ===", case["case_id"].as_str().unwrap());
+                println!(
+                    "  pack_hash:   {}...",
+                    &pack["pack_hash"].as_str().unwrap()[..16]
+                );
+                println!(
+                    "  completeness: {}{}",
+                    cert["verdict"].as_str().unwrap(),
+                    if cert["missing"]
+                        .as_array()
+                        .map(|a| !a.is_empty())
+                        .unwrap_or(false)
+                    {
+                        format!(" missing={}", cert["missing"])
+                    } else {
+                        String::new()
+                    }
+                );
+                println!(
+                    "  what_not_to_do: {:?}",
+                    pack["what_not_to_do"]
+                        .as_array()
+                        .map(|a| a
+                            .iter()
+                            .map(|d| d["doc_id"].as_str().unwrap())
+                            .collect::<Vec<_>>())
+                        .unwrap_or_default()
+                );
+                println!(
+                    "  analogs:     {:?}",
+                    pack["analog_cases"]
+                        .as_array()
+                        .map(|a| a
+                            .iter()
+                            .map(|d| d["case_id"].as_str().unwrap())
+                            .collect::<Vec<_>>())
+                        .unwrap_or_default()
+                );
+                println!("  bundle_root: {}", bundle["merkle_root"].as_str().unwrap());
+            }
+            println!(
+                "\nbundles -> {}; packs -> {}",
+                out.display(),
+                packs_dir.display()
+            );
+        }
+        "verify-pack" => {
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let pack: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+            let fails = pack::verify_pack(&pack);
+            if !fails.is_empty() {
+                println!("PACK VERIFY FAIL:");
+                for f in fails {
+                    println!("  - {f}");
+                }
+                std::process::exit(1);
+            }
+            println!(
+                "PACK VERIFY PASS — {} hash {}... completeness {}",
+                pack["case_id"].as_str().unwrap(),
+                &pack["pack_hash"].as_str().unwrap()[..16],
+                pack["completeness"]["verdict"].as_str().unwrap()
+            );
+        }
+        "calibrate" => {
+            let home = corpus_home();
+            let responses = flag("--responses")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("responses/clinician-responses.jsonl"));
+            let packs = flag("--packs")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("packs"));
+            let window = flag("--window").map(|s| s.parse::<usize>()).transpose()?;
+            let report = calibrate::calibration_report(&responses, &packs, window)?;
+            let sha = report["report_sha256"].as_str().unwrap().to_string();
+            let out = flag("--out")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join("reports"));
+            let out_file = if out.extension().map(|e| e == "json").unwrap_or(false) {
+                out
+            } else {
+                out.join(format!("calibration-{}.json", &sha[..16]))
+            };
+            if let Some(parent) = out_file.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&out_file, serde_json::to_string_pretty(&report)?)?;
+            println!(
+                "calibration: {} responses, {} joined/{} missing packs",
+                report["n_responses"], report["packs_joined"], report["packs_missing"]
+            );
+            println!("report {} -> {}", &sha[..16], out_file.display());
+        }
+        "thresholds" => {
+            let sub = args.get(1).map(|s| s.as_str()).unwrap_or_else(|| usage());
+            let path = corpus_home().join("index/thresholds.json");
+            match sub {
+                "show" => {
+                    let doc = calibrate::load_thresholds(&path)?;
+                    let active = calibrate::active_version(&doc)
+                        .ok_or_else(|| anyhow::anyhow!("no active thresholds version"))?;
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "active": doc["active"],
+                            "rules": active["rules"],
+                            "rule_set_sha256": active["rule_set_sha256"],
+                            "thresholds_sha256": active["thresholds_sha256"],
+                            "n_versions": doc["versions"].as_array().map(|v| v.len()).unwrap_or(0),
+                            "supersedes": active["supersedes"],
+                            "calibration": active["calibration"],
+                        }))?
+                    );
+                }
+                "propose" => {
+                    let rules_path = flag("--rules").unwrap_or_else(|| usage());
+                    let patch: serde_json::Value =
+                        serde_json::from_str(&std::fs::read_to_string(rules_path)?)?;
+                    let doc = calibrate::load_thresholds(&path)?;
+                    let current = calibrate::active_version(&doc)
+                        .ok_or_else(|| anyhow::anyhow!("no active thresholds version"))?;
+                    // the rules file is a partial patch: each named rule object
+                    // is field-merged over the current rules
+                    let mut merged = current["rules"].clone();
+                    if let (Some(base), Some(patch_obj)) =
+                        (merged.as_object_mut(), patch.as_object())
+                    {
+                        for (rule, fields) in patch_obj {
+                            let can_merge = base.get(rule).map(|v| v.is_object()).unwrap_or(false)
+                                && fields.is_object();
+                            if can_merge {
+                                let b = base.get_mut(rule).unwrap().as_object_mut().unwrap();
+                                for (k, v) in fields.as_object().unwrap() {
+                                    b.insert(k.clone(), v.clone());
+                                }
+                            } else {
+                                base.insert(rule.clone(), fields.clone());
+                            }
+                        }
+                    }
+                    let report = flag("--report")
+                        .map(|p| std::fs::read_to_string(p).map_err(serde_json::Error::io))
+                        .transpose()?
+                        .map(|t| serde_json::from_str::<serde_json::Value>(&t))
+                        .transpose()?;
+                    let rationale = flag("--rationale").unwrap_or_default();
+                    let (version, event) =
+                        calibrate::apply_proposal(&path, report.as_ref(), &merged, &rationale)?;
+                    println!("proposed {} (supersedes {}) — active unchanged at {}; governance flips `active`",
+                             version["version_id"].as_str().unwrap(),
+                             version["supersedes"].as_str().unwrap(),
+                             doc["active"].as_str().unwrap());
+                    println!("changed rules: {}", event["payload"]["changed_rules"]);
+                    println!(
+                        "event -> {}",
+                        corpus_home()
+                            .join("index/recalibration-events.jsonl")
+                            .display()
+                    );
+                }
+                _ => usage(),
+            }
+        }
+        "moult" => {
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let artifact = moult::read_bundle(Path::new(&path))?;
+            let refs: Vec<String> = flag("--refs")
+                .map(|s| s.split(',').map(|x| x.trim().to_string()).collect())
+                .unwrap_or_default();
+            let is_pack =
+                artifact.get("pack_hash").is_some() && artifact.get("merkle_root").is_none();
+            let msg = if is_pack {
+                moult::post_msg_for_pack(&artifact, moult::CT_PACK, refs)?
+            } else {
+                moult::post_msg_for_bundle(&artifact, moult::CT_ALERT, refs)?
+            };
+            println!("{}", serde_json::to_string_pretty(&msg)?);
+            let contract =
+                flag("--contract").unwrap_or_else(|| "<alexandria-contract-addr>".to_string());
+            println!("\n# submit:\n{}", moult::exec_hint(&contract, &msg));
+        }
+        _ => usage(),
+    }
+    Ok(())
+}

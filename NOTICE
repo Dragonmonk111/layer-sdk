@@ -14,3 +14,23 @@ MIT OR Apache-2.0, at your option (see LICENSE-MIT, LICENSE-APACHE).
 
 Code under lib/cosmwasm is vendored from the CosmWasm project and
 remains licensed under the Apache License 2.0 only.
+
+License tiers (2026-12, Veridya integration posture)
+====================================================
+
+1. CHAIN INFRASTRUCTURE (app/, packages/, contracts/, lib/ forks, most
+   tools/): MIT OR Apache-2.0 per workspace default and upstream
+   inheritance.
+
+2. CLIENT-SIDE VERIFICATION TOOLING (tools/jc-light, observer tools):
+   MIT OR Apache-2.0 — permissive deliberately; integration surface
+   hospitals and observers run themselves.
+
+3. HOSTED SERVICE LAYER (tools/amla and future Veridya-hosted services):
+   GNU Affero General Public License v3.0 only (see LICENSE-AGPL).
+   Network-service use requires publishing modifications under the same
+   license. Commercial licensing for proprietary hosted use available
+   from Veridya Labs.
+
+"Powered by Veridya" and the JunoClaw/Veridya names are trademarks;
+license grants do not include trademark use.
