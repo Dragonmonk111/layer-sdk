@@ -1,0 +1,170 @@
+{
+  "bundle_version": 1,
+  "kind": "icu-trend-alert",
+  "agent_pubkey": "7b1f1918a2a15757c7b801c734e54cc6312d6a6d696fbb329ee1835880e0a81d",
+  "case_id": "icu-hyperk-01",
+  "scenario": "hyperkalemia",
+  "alerts": [
+    {
+      "priority": "IMMEDIATE",
+      "rule": "k_severe",
+      "reasons": [
+        "Potassium 6.1 mmol/L (from 4.8) \u2014 severe range. Continuous monitoring, urgent treatment priorities, stop potassium-raising drugs, recheck now."
+      ]
+    },
+    {
+      "priority": "URGENT",
+      "rule": "oliguria_trend",
+      "reasons": [
+        "Urine output falling 5 consecutive hours (40 \u2192 38 \u2192 33 \u2192 28 \u2192 22 \u2192 15 mL/h); latest 15 mL/h is below 0.5 mL/kg/h (32 mL/h at 65 kg). Trajectory consistent with evolving AKI \u2014 creatinine lags; review perfusion, nephrotoxins, fluid balance now."
+      ]
+    }
+  ],
+  "retrieved": [
+    "aki-kdigo.md",
+    "hyperkalemia-management.md",
+    "fluid-stewardship.md"
+  ],
+  "narrative": "[IMMEDIATE] icu-hyperk-01 \u2014 hyperkalemia\n  (k_severe) Potassium 6.1 mmol/L (from 4.8) \u2014 severe range. Continuous monitoring, urgent treatment priorities, stop potassium-raising drugs, recheck now.\n  (oliguria_trend) Urine output falling 5 consecutive hours (40 \u2192 38 \u2192 33 \u2192 28 \u2192 22 \u2192 15 mL/h); latest 15 mL/h is below 0.5 mL/kg/h (32 mL/h at 65 kg). Trajectory consistent with evolving AKI \u2014 creatinine lags; review perfusion, nephrotoxins, fluid balance now.\nLiterature attached with provenance; every value above is committed in the evidence bundle. Clinician decides.",
+  "output": "[IMMEDIATE] icu-hyperk-01 \u2014 hyperkalemia\n  (k_severe) Potassium 6.1 mmol/L (from 4.8) \u2014 severe range. Continuous monitoring, urgent treatment priorities, stop potassium-raising drugs, recheck now.\n  (oliguria_trend) Urine output falling 5 consecutive hours (40 \u2192 38 \u2192 33 \u2192 28 \u2192 22 \u2192 15 mL/h); latest 15 mL/h is below 0.5 mL/kg/h (32 mL/h at 65 kg). Trajectory consistent with evolving AKI \u2014 creatinine lags; review perfusion, nephrotoxins, fluid balance now.\nLiterature attached with provenance; every value above is committed in the evidence bundle. Clinician decides.",
+  "output_sha256": "7729b40391f0efa303f2695c01ece1983f16582f50f098e7c9862f58511bdf69",
+  "events": [
+    {
+      "seq": 0,
+      "type": "case",
+      "ts_ns": 1797809993141316300,
+      "payload_sha256": "b0c30780ade64335fe277371e9c92975f66892f999ce66eea10464483dcf42b5",
+      "payload": {
+        "case_id": "icu-hyperk-01",
+        "case_sha256": "811e873e8a21710f01b2c81c1d79207d20be66ccb5aa65a8dcdf7f890953535c"
+      },
+      "sig": "d2f2e225dc0a93182185abe80632909c1d00f53f8512434acb10095a6d8d837728ae2cff8eb7c9c0b9972aac2aba9ee53507a83a62d8f580f1b060f8e108910e"
+    },
+    {
+      "seq": 1,
+      "type": "stream",
+      "ts_ns": 1797809993141316300,
+      "payload_sha256": "4ff2ac273a34d82d51db6ab4387c460d4becbef6b58be0a91bbba353ee0d7203",
+      "payload": {
+        "n_points": 6,
+        "stream_sha256": "e1bd10e0caecaba8e013888233d594b2e066463474da71bb44f6df96203dd74b",
+        "hours": [
+          "12:00",
+          "13:00",
+          "14:00",
+          "15:00",
+          "16:00",
+          "17:00"
+        ]
+      },
+      "sig": "ffd016b493d508156e2d9301b26ec0797c9b1e2abdafc7bb780aa4c6ecda8644ec39ec15632265695a49a5351b4a162b547bf1191f2d545b3cb07c55a65ee90f"
+    },
+    {
+      "seq": 2,
+      "type": "alert",
+      "ts_ns": 1797809993141316300,
+      "payload_sha256": "dff26ca87347bfe6f206da39f6662586a06db6d574fa87bfa4b4246124c44253",
+      "payload": {
+        "priority": "IMMEDIATE",
+        "rule": "k_severe",
+        "reasons": [
+          "Potassium 6.1 mmol/L (from 4.8) \u2014 severe range. Continuous monitoring, urgent treatment priorities, stop potassium-raising drugs, recheck now."
+        ],
+        "evidence": {
+          "k_series": [
+            4.8,
+            5.0,
+            5.3,
+            5.6,
+            5.9,
+            6.1
+          ],
+          "rise": 1.3
+        }
+      },
+      "sig": "7ada066b5a3e9cb73ac097ea279783086eb1f8b6a33525595cb562821e93ea64158f6974818fa7b1bd08d616661e850a420fdc84f26a73f38284ec84f94f7e06"
+    },
+    {
+      "seq": 3,
+      "type": "alert",
+      "ts_ns": 1797809993141316300,
+      "payload_sha256": "7cdeb4bf6ffc752a22ea0510f8942fbaf4d7560dde59de588028311277e5a7cf",
+      "payload": {
+        "priority": "URGENT",
+        "rule": "oliguria_trend",
+        "reasons": [
+          "Urine output falling 5 consecutive hours (40 \u2192 38 \u2192 33 \u2192 28 \u2192 22 \u2192 15 mL/h); latest 15 mL/h is below 0.5 mL/kg/h (32 mL/h at 65 kg). Trajectory consistent with evolving AKI \u2014 creatinine lags; review perfusion, nephrotoxins, fluid balance now."
+        ],
+        "evidence": {
+          "urine_series_ml": [
+            40,
+            38,
+            33,
+            28,
+            22,
+            15
+          ],
+          "hours": [
+            "12:00",
+            "13:00",
+            "14:00",
+            "15:00",
+            "16:00",
+            "17:00"
+          ],
+          "declines": 5,
+          "threshold_ml": 32.5
+        }
+      },
+      "sig": "fb431f4c899d2f5a1dc22b610c5670bcdbe610c96faaab89a7ce8672e9b30e3936362f36e242c2456d08827c2623aa4babf080946d3faeb55b3d5f1a2d666400"
+    },
+    {
+      "seq": 4,
+      "type": "retrieve",
+      "ts_ns": 1797809993141316300,
+      "payload_sha256": "7b9951a55ad99d825999e59124d3bb96c2c5fae849cefd5a3f2581dbe4df8fb5",
+      "payload": {
+        "query_sha256": "92c7b9ebb5aca33663f9a2f6159882c0f2ad5d1f6f6c4cf8dfec82534ffb8957",
+        "docs": [
+          {
+            "doc_id": "aki-kdigo.md",
+            "doc_sha256": "794d5b69375c579fe817701ba215f1f0299b199fa9e9996c721982bca843e3f2",
+            "score": 72
+          },
+          {
+            "doc_id": "hyperkalemia-management.md",
+            "doc_sha256": "5bc5257e538db0fd96ffb189a09156ad7aa6e7d6777f1adee1dd2821456a1483",
+            "score": 50
+          },
+          {
+            "doc_id": "fluid-stewardship.md",
+            "doc_sha256": "af440e379f52bbcd7afcf9fd26864131513d25df5f09aa6252aa94e67a9e3d76",
+            "score": 41
+          }
+        ]
+      },
+      "sig": "7578f8d810052c9d3c46ab8dde1300bf4584486ab5b23e26f92abb0d8bce83aec0b1a640d0f450e0db9ed4c0fead66d6ca41b6f157b97a9cd36f21cfae2e3b0b"
+    },
+    {
+      "seq": 5,
+      "type": "output",
+      "ts_ns": 1797809993141316300,
+      "payload_sha256": "76a81890c348388e1b1d6160b58b41d54ac5344ee3b2d8a7d7d3824f7df19bed",
+      "payload": {
+        "output_sha256": "7729b40391f0efa303f2695c01ece1983f16582f50f098e7c9862f58511bdf69"
+      },
+      "sig": "a06e9a1562ef6d4223b948b3be3c61f89c4c2adbe3b11486af808d8c24227ee6f55f894cc85c5ee7b530ca24f25ccb9958395638ea786ef854e22b5c82d35b05"
+    }
+  ],
+  "merkle_root": "613e6dc0a11cb03bc58335016c23e2788f7b48ae7260101333aaac2f14d91a9b",
+  "bundle_sig": "2bb0439aa858a202bdb772729938268c5d9bf5f0099c347db72ab8e9544b9939dc7a5309968451b5e890bfbd002bc3ad4d2a64d14dc4762130c7b31a07cc8809",
+  "note": "synthetic ICU stream \u2014 no PHI; commitments bind to hashes",
+  "omission_check": {
+    "required_docs": [
+      "hyperkalemia-management.md",
+      "aki-kdigo.md"
+    ],
+    "missing": [],
+    "verdict": "CLEAR"
+  }
+}

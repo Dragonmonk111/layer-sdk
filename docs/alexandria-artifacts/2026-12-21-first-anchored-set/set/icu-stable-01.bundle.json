@@ -1,0 +1,102 @@
+{
+  "bundle_version": 1,
+  "kind": "icu-trend-alert",
+  "agent_pubkey": "7b1f1918a2a15757c7b801c734e54cc6312d6a6d696fbb329ee1835880e0a81d",
+  "case_id": "icu-stable-01",
+  "scenario": "stable-control",
+  "alerts": [],
+  "retrieved": [
+    "aki-kdigo.md",
+    "fluid-stewardship.md",
+    "hyperkalemia-management.md"
+  ],
+  "narrative": "No alert: trends within expected bounds.",
+  "output": "No alert: trends within expected bounds.",
+  "output_sha256": "79aa2f5a7f14817778a6729504b1175bb15e36b21a9c222a6a54340b907fc6de",
+  "events": [
+    {
+      "seq": 0,
+      "type": "case",
+      "ts_ns": 1797809993148722800,
+      "payload_sha256": "663bfb85faee44624f2ff3910f3aa34d720291441affcf944fabfef87b6effc8",
+      "payload": {
+        "case_id": "icu-stable-01",
+        "case_sha256": "86a08e3422d8f9a7e8eb2d067d773ff11ed4c04803e222fe651a1a28428b8dc1"
+      },
+      "sig": "87629304062de5d0ab37b8bcec9a38e68a48914860b76a1b0a312cbcd5b716c60fc4e33131c42745dcfc3138dbcd9b510d54029d45c4ae3c8e42609213baff04"
+    },
+    {
+      "seq": 1,
+      "type": "stream",
+      "ts_ns": 1797809993148722800,
+      "payload_sha256": "8b932ed49622157f0d0ebbce6366417c76d82a934065cf5446f3153108a5b14c",
+      "payload": {
+        "n_points": 5,
+        "stream_sha256": "cdf26b4a8a5b8e3b1e72fb1badb252b12cd803deed4c5e4d460da886046a41b1",
+        "hours": [
+          "15:00",
+          "16:00",
+          "17:00",
+          "18:00",
+          "19:00"
+        ]
+      },
+      "sig": "11ead6aa59cb78aa111427b75a99f126118c86bf879f9e4762aa04d1c64e73f34ab087da45a50d47f766cbc9a0e5778cf6a2c2fad22e88945072cf054af70d0c"
+    },
+    {
+      "seq": 2,
+      "type": "no_alert",
+      "ts_ns": 1797809993148722800,
+      "payload_sha256": "d8bca3c3fa23dadefd3cf1190aa0fac34116208184fb9e34b6ebfd3819bf069e",
+      "payload": {
+        "reason": "trends within bounds"
+      },
+      "sig": "f70d9ab32ad96bf653b2c43f8449537aced00b5a7b09ea768c40d117df721ee76bda759d6dc662c7e476c5bcb527c5a31152fd3632d62cde32a04a2faf705e05"
+    },
+    {
+      "seq": 3,
+      "type": "retrieve",
+      "ts_ns": 1797809993148722800,
+      "payload_sha256": "14ad5bf8584106e592473d08a53663c72cb6118f1a927df883d38152ea9c9482",
+      "payload": {
+        "query_sha256": "2fc6741197d2f82a8411b2e5a8977805f395222b055b8d77c08abb243f8376c0",
+        "docs": [
+          {
+            "doc_id": "aki-kdigo.md",
+            "doc_sha256": "794d5b69375c579fe817701ba215f1f0299b199fa9e9996c721982bca843e3f2",
+            "score": 18
+          },
+          {
+            "doc_id": "fluid-stewardship.md",
+            "doc_sha256": "af440e379f52bbcd7afcf9fd26864131513d25df5f09aa6252aa94e67a9e3d76",
+            "score": 9
+          },
+          {
+            "doc_id": "hyperkalemia-management.md",
+            "doc_sha256": "5bc5257e538db0fd96ffb189a09156ad7aa6e7d6777f1adee1dd2821456a1483",
+            "score": 8
+          }
+        ]
+      },
+      "sig": "4f9b4cbaf2afd28604b4519d8fd124e2337f2a34f33d2c92819bd2d907a2517069ef1b3a2d285c1f4a6199ea536a6ce73bd16284d7db021c4dfbcd87e7b69203"
+    },
+    {
+      "seq": 4,
+      "type": "output",
+      "ts_ns": 1797809993149700500,
+      "payload_sha256": "499063e8dca89d2cf6a5a8435ab90a4616549c56d4eb9077c2e64c13e1d5d9f2",
+      "payload": {
+        "output_sha256": "79aa2f5a7f14817778a6729504b1175bb15e36b21a9c222a6a54340b907fc6de"
+      },
+      "sig": "b03c96570a8bed53ec2ed0b3995e14b4364253678d8823dad3cf1df64017c0ccf1dd399a77fb7bcaa37318e0c595225bb4e8b65d0acda4fa7844d35c1ada9307"
+    }
+  ],
+  "merkle_root": "472e9b6ea495a1894d967f5719603e9753b56a4017c1420fd04e2dbbcfee0abb",
+  "bundle_sig": "e8b86908a55c5eed703b102348818346856379bea3086f10abcc975d9c6279f3e945ef2340e3568be839270bed3fc0bbde45466e0290823585bae6d47b25e50d",
+  "note": "synthetic ICU stream \u2014 no PHI; commitments bind to hashes",
+  "omission_check": {
+    "required_docs": [],
+    "missing": [],
+    "verdict": "CLEAR"
+  }
+}

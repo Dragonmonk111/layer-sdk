@@ -1,0 +1,132 @@
+{
+  "bundle_version": 1,
+  "kind": "icu-trend-alert",
+  "agent_pubkey": "7b1f1918a2a15757c7b801c734e54cc6312d6a6d696fbb329ee1835880e0a81d",
+  "case_id": "icu-fluid-01",
+  "scenario": "fluid-overload",
+  "alerts": [
+    {
+      "priority": "URGENT",
+      "rule": "fluid_overload",
+      "reasons": [
+        "Cumulative balance +3200 mL (+1400 mL over the stream) with SpO2 falling 95 \u2192 91%. Overload warning, not a reflex fluid challenge \u2014 review fluid status and de-escalation."
+      ]
+    }
+  ],
+  "retrieved": [
+    "fluid-stewardship.md",
+    "aki-kdigo.md",
+    "hyperkalemia-management.md"
+  ],
+  "narrative": "[URGENT] icu-fluid-01 \u2014 fluid-overload\n  (fluid_overload) Cumulative balance +3200 mL (+1400 mL over the stream) with SpO2 falling 95 \u2192 91%. Overload warning, not a reflex fluid challenge \u2014 review fluid status and de-escalation.\nLiterature attached with provenance; every value above is committed in the evidence bundle. Clinician decides.",
+  "output": "[URGENT] icu-fluid-01 \u2014 fluid-overload\n  (fluid_overload) Cumulative balance +3200 mL (+1400 mL over the stream) with SpO2 falling 95 \u2192 91%. Overload warning, not a reflex fluid challenge \u2014 review fluid status and de-escalation.\nLiterature attached with provenance; every value above is committed in the evidence bundle. Clinician decides.",
+  "output_sha256": "85057a239467e89e8e38734de86b7df68d08f38a9d17326ba598f6aa9920a6ef",
+  "events": [
+    {
+      "seq": 0,
+      "type": "case",
+      "ts_ns": 1797809993132647600,
+      "payload_sha256": "c5464b2b776946c757d0592ffaefa6aa10380e0ce9b3600cce238407f6e925c0",
+      "payload": {
+        "case_id": "icu-fluid-01",
+        "case_sha256": "74fbf97dff80220a00c725c5e254aa849cfc8d736d2267c563392ad54bc50e27"
+      },
+      "sig": "3e56c4b0041c324218fb222dba2b0ca08e4ef7ec6da55ce8b9ea5e52af463df91f33afe260279fd15f81e65b9453a0aea74cde56a4b48879cdd12e64afae0300"
+    },
+    {
+      "seq": 1,
+      "type": "stream",
+      "ts_ns": 1797809993132647600,
+      "payload_sha256": "39e8bad19856e0784b834050cfc471ed1b895f4b705dd5033298d2e4fb8e05a5",
+      "payload": {
+        "n_points": 5,
+        "stream_sha256": "936fb1860b8dc2743a46c4554edbcc3a73d676ea14951bd6838c4a98df26200f",
+        "hours": [
+          "13:00",
+          "14:00",
+          "15:00",
+          "16:00",
+          "17:00"
+        ]
+      },
+      "sig": "0f572a7a50d048a64bd7c07c3284dc42aceb0f3e682c1d299b84569386b7d775d38fdc4eac2f8489c1fe00a9c2c967c0b5bc742568df3273dff9c2183e782508"
+    },
+    {
+      "seq": 2,
+      "type": "alert",
+      "ts_ns": 1797809993133639200,
+      "payload_sha256": "9dfec43a609a7a94f7af3d5a58bb31f722598ae355b1a9088e2b1a0580a208e0",
+      "payload": {
+        "priority": "URGENT",
+        "rule": "fluid_overload",
+        "reasons": [
+          "Cumulative balance +3200 mL (+1400 mL over the stream) with SpO2 falling 95 \u2192 91%. Overload warning, not a reflex fluid challenge \u2014 review fluid status and de-escalation."
+        ],
+        "evidence": {
+          "balance_series_ml": [
+            1800,
+            2100,
+            2450,
+            2800,
+            3200
+          ],
+          "spo2_series": [
+            95,
+            94,
+            93,
+            92,
+            91
+          ]
+        }
+      },
+      "sig": "d6dd149643277275c85bbf5c7d2573b5d90d8bab4b06af320fc79b11a9d3403aed00e4913faa0a66da5c1a7c7f19a8ed8ae5a60ac912074b9b42437b9536aa05"
+    },
+    {
+      "seq": 3,
+      "type": "retrieve",
+      "ts_ns": 1797809993133639200,
+      "payload_sha256": "1e4faaa363ce3d6a13b286da9afb76f1e6891b742a5b1b90f90b6937f7b94d56",
+      "payload": {
+        "query_sha256": "17003ff7d1ec0420eeed018788f9f9ec4eda131f5f0998089121010bd6449d91",
+        "docs": [
+          {
+            "doc_id": "fluid-stewardship.md",
+            "doc_sha256": "af440e379f52bbcd7afcf9fd26864131513d25df5f09aa6252aa94e67a9e3d76",
+            "score": 60
+          },
+          {
+            "doc_id": "aki-kdigo.md",
+            "doc_sha256": "794d5b69375c579fe817701ba215f1f0299b199fa9e9996c721982bca843e3f2",
+            "score": 24
+          },
+          {
+            "doc_id": "hyperkalemia-management.md",
+            "doc_sha256": "5bc5257e538db0fd96ffb189a09156ad7aa6e7d6777f1adee1dd2821456a1483",
+            "score": 14
+          }
+        ]
+      },
+      "sig": "c224fd8bc57474463b08e79df020a9621fcb8ade74edeb93f8bea4367edf346a6f85439799ef55412c14203e15a02b03da0d4d21def2194c77e66f6da6449405"
+    },
+    {
+      "seq": 4,
+      "type": "output",
+      "ts_ns": 1797809993133639200,
+      "payload_sha256": "5542eacf5185c4669289502afb131e866a8e9241a8d91104246d7d31f2d139ff",
+      "payload": {
+        "output_sha256": "85057a239467e89e8e38734de86b7df68d08f38a9d17326ba598f6aa9920a6ef"
+      },
+      "sig": "bd8ab50fd7c8eb3c554c5ea58ef5eab83e8f29253a6e161723a708a9856fb23d73e0b2fd69cf38058400a3f0caf8d497526692bebe4424beca975a6c1b19720a"
+    }
+  ],
+  "merkle_root": "03e22250266c7eb41dc77e99f31db3a3507791d3a7e16e39d0d150702566a248",
+  "bundle_sig": "bd2aeba41bc41edbd263816f633f49678ce7bde93fb3e6c356a595bd3f07f81d9a89bac0044b4cb34e0b41c74efd149ad670a903340833fc9087bb8ade815309",
+  "note": "synthetic ICU stream \u2014 no PHI; commitments bind to hashes",
+  "omission_check": {
+    "required_docs": [
+      "fluid-stewardship.md"
+    ],
+    "missing": [],
+    "verdict": "CLEAR"
+  }
+}

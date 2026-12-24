@@ -1,0 +1,326 @@
+{
+  "agent_pubkey": "7b1f1918a2a15757c7b801c734e54cc6312d6a6d696fbb329ee1835880e0a81d",
+  "alerts": [
+    {
+      "priority": "URGENT",
+      "reasons": [
+        "Potassium rising 4.6 -> 5.4 mmol/L over the stream (+0.8). With falling urine output this is the combination that must not wait for the next round — recheck potassium and review renal clearance."
+      ],
+      "rule": "k_trend"
+    },
+    {
+      "priority": "URGENT",
+      "reasons": [
+        "Urine output falling 4 consecutive hours (50 -> 42 -> 35 -> 28 -> 20 mL/h); latest 20 mL/h is below 0.5 mL/kg/h (35 mL/h at 70 kg). Trajectory consistent with evolving AKI — creatinine lags; review perfusion, nephrotoxins, fluid balance now."
+      ],
+      "rule": "oliguria_trend"
+    },
+    {
+      "priority": "REVIEW",
+      "reasons": [
+        "Creatinine 1.5 mg/dL vs baseline 1 (>=1.5x). Documented for the next round with the trend packaged."
+      ],
+      "rule": "cr_trend"
+    }
+  ],
+  "analog_cases": [
+    {
+      "case_id": "icu-hyperk-01",
+      "case_sha256": "811e873e8a21710f01b2c81c1d79207d20be66ccb5aa65a8dcdf7f890953535c",
+      "distance": -0.25,
+      "matched_features": [
+        "oliguria_trend"
+      ]
+    },
+    {
+      "case_id": "icu-fluid-01",
+      "case_sha256": "74fbf97dff80220a00c725c5e254aa849cfc8d736d2267c563392ad54bc50e27",
+      "distance": 1.2,
+      "matched_features": []
+    }
+  ],
+  "case_id": "icu-aki-01",
+  "completeness": {
+    "certificate_sha256": "87dd000b12974baf72e73c1ebfa5843c10730b9495e62a58dd050e6fefcb7627",
+    "missing": [],
+    "missing_concepts": [],
+    "present": [
+      "aki-kdigo.md",
+      "hyperkalemia-management.md"
+    ],
+    "required_set": [
+      "aki-kdigo.md",
+      "hyperkalemia-management.md"
+    ],
+    "verdict": "CLEAR"
+  },
+  "lit_index_root": "73b3c4c4e684b92f619aaa48e2fb95e128117b9e63e5bce92d472201ae146637",
+  "note": "synthetic — no PHI; pack_hash binds trajectory+required+retrieved+completeness",
+  "pack_hash": "3b97a8895d44f3506fc35f0f120d0d5ea261627422f50601e24bea15a9c5a7b2",
+  "pack_sig": "6f5b16fb55161092ff12e8fa1f2ac1c813f731753625eb1d6d00b55b396ad9a6015760d17afe9cd080b4b1556f388df07a4774ccd892816f3ca8ea8de2c2ed07",
+  "patient_memory_root": "103e39b8df86d187720752330a6ae071f41096d0664c0c966669d68587319b40",
+  "required_protocols": {
+    "docs": [
+      {
+        "concepts": [
+          "aki",
+          "fluid_balance",
+          "hyperkalemia",
+          "nephrotoxin",
+          "oliguria"
+        ],
+        "doc_id": "aki-kdigo.md",
+        "doc_sha256": "794d5b69375c579fe817701ba215f1f0299b199fa9e9996c721982bca843e3f2",
+        "matched_via": "required",
+        "role": "what-to-do"
+      },
+      {
+        "concepts": [
+          "aki",
+          "hyperkalemia",
+          "nephrotoxin"
+        ],
+        "doc_id": "hyperkalemia-management.md",
+        "doc_sha256": "5bc5257e538db0fd96ffb189a09156ad7aa6e7d6777f1adee1dd2821456a1483",
+        "matched_via": "required",
+        "role": "what-to-do"
+      }
+    ],
+    "set": [
+      "aki-kdigo.md",
+      "hyperkalemia-management.md"
+    ],
+    "source": {
+      "case_required_docs": [
+        "aki-kdigo.md"
+      ],
+      "registry_required": [
+        "aki-kdigo.md",
+        "hyperkalemia-management.md"
+      ]
+    }
+  },
+  "retrieved": [
+    {
+      "concepts": [
+        "aki",
+        "fluid_balance",
+        "hyperkalemia",
+        "nephrotoxin",
+        "oliguria"
+      ],
+      "doc_id": "aki-kdigo.md",
+      "doc_sha256": "794d5b69375c579fe817701ba215f1f0299b199fa9e9996c721982bca843e3f2",
+      "role": "what-to-do",
+      "score": 142,
+      "score_breakdown": {
+        "concept": 50,
+        "role": 10,
+        "term": 82,
+        "total": 142
+      }
+    },
+    {
+      "concepts": [
+        "aki",
+        "hyperkalemia",
+        "nephrotoxin"
+      ],
+      "doc_id": "hyperkalemia-management.md",
+      "doc_sha256": "5bc5257e538db0fd96ffb189a09156ad7aa6e7d6777f1adee1dd2821456a1483",
+      "role": "what-to-do",
+      "score": 90,
+      "score_breakdown": {
+        "concept": 30,
+        "role": 10,
+        "term": 50,
+        "total": 90
+      }
+    },
+    {
+      "concepts": [
+        "sepsis"
+      ],
+      "doc_id": "sepsis-bundle.md",
+      "doc_sha256": "a47686ebaa730a253e886d7487d7d0694202e46bd53055fb57e2545a73ce0148",
+      "role": "what-to-do",
+      "score": 15,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 10,
+        "term": 5,
+        "total": 15
+      }
+    },
+    {
+      "concepts": [],
+      "doc_id": "cap-pathway.md",
+      "doc_sha256": "a52604704a7291922c264b121beff27bf4f18595cc8cce4e64df4874fcb30dab",
+      "role": null,
+      "score": 3,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 3,
+        "total": 3
+      }
+    },
+    {
+      "concepts": [],
+      "doc_id": "discharge-criteria.md",
+      "doc_sha256": "985691de332139d114deab3012db8a07e09b29751eb6d2acceb9e973f5e60cf5",
+      "role": null,
+      "score": 3,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 3,
+        "total": 3
+      }
+    },
+    {
+      "concepts": [
+        "sepsis"
+      ],
+      "doc_id": "qsofa-screen.md",
+      "doc_sha256": "f9818575be378d1ba06ca3f51208b7be461b259657c2eb82d679a683ddd52737",
+      "role": null,
+      "score": 2,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 2,
+        "total": 2
+      }
+    }
+  ],
+  "scenario": "evolving-aki",
+  "schema": "alexandria.pack.v1",
+  "trajectory_digest": {
+    "baselines": {
+      "creatinine": {
+        "source": "case.baseline_creatinine",
+        "value": 1.0
+      },
+      "fluid_balance_cum_ml": {
+        "source": "stream_first_point",
+        "value": 600
+      },
+      "k": {
+        "source": "stream_first_point",
+        "value": 4.6
+      },
+      "map": {
+        "source": "stream_first_point",
+        "value": 74
+      },
+      "rr": {
+        "source": "stream_first_point",
+        "value": 20
+      },
+      "spo2": {
+        "source": "stream_first_point",
+        "value": 96
+      },
+      "urine_ml": {
+        "source": "stream_first_point",
+        "value": 50
+      }
+    },
+    "deviation_features": [
+      {
+        "detail": "Potassium rising 4.6 -> 5.4 mmol/L over the stream (+0.8). With falling urine output this is the combination that must not wait for the next round — recheck potassium and review renal clearance.",
+        "feature": "k_trend",
+        "severity_hint": "URGENT"
+      },
+      {
+        "detail": "Urine output falling 4 consecutive hours (50 -> 42 -> 35 -> 28 -> 20 mL/h); latest 20 mL/h is below 0.5 mL/kg/h (35 mL/h at 70 kg). Trajectory consistent with evolving AKI — creatinine lags; review perfusion, nephrotoxins, fluid balance now.",
+        "feature": "oliguria_trend",
+        "severity_hint": "URGENT"
+      },
+      {
+        "detail": "Creatinine 1.5 mg/dL vs baseline 1 (>=1.5x). Documented for the next round with the trend packaged.",
+        "feature": "cr_trend",
+        "severity_hint": "REVIEW"
+      }
+    ],
+    "hours": [
+      "15:00",
+      "16:00",
+      "17:00",
+      "18:00",
+      "19:00"
+    ],
+    "stream_sha256": "5cbd4acbe1d1e34e9dd08f6b21778bceca3f9328b1e5c41270da187b295d5b32",
+    "streams": {
+      "creatinine": [
+        1.3,
+        1.3,
+        1.4,
+        1.4,
+        1.5
+      ],
+      "fluid_balance_cum_ml": [
+        600.0,
+        750.0,
+        950.0,
+        1150.0,
+        1400.0
+      ],
+      "k": [
+        4.6,
+        4.7,
+        4.9,
+        5.1,
+        5.4
+      ],
+      "map": [
+        74.0,
+        73.0,
+        71.0,
+        69.0,
+        68.0
+      ],
+      "rr": [
+        20.0,
+        20.0,
+        21.0,
+        22.0,
+        23.0
+      ],
+      "spo2": [
+        96.0,
+        96.0,
+        95.0,
+        95.0,
+        94.0
+      ],
+      "urine_ml": [
+        50.0,
+        42.0,
+        35.0,
+        28.0,
+        20.0
+      ]
+    }
+  },
+  "what_not_to_do": [
+    {
+      "concepts": [
+        "aki",
+        "fluid_balance",
+        "oliguria"
+      ],
+      "doc_id": "fluid-stewardship.md",
+      "doc_sha256": "af440e379f52bbcd7afcf9fd26864131513d25df5f09aa6252aa94e67a9e3d76",
+      "role": "what-not-to-do",
+      "score": 88,
+      "score_breakdown": {
+        "concept": 30,
+        "role": 6,
+        "term": 52,
+        "total": 88
+      }
+    }
+  ]
+}

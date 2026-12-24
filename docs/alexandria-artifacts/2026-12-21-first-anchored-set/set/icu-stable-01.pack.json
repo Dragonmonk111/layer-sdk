@@ -1,0 +1,231 @@
+{
+  "agent_pubkey": "7b1f1918a2a15757c7b801c734e54cc6312d6a6d696fbb329ee1835880e0a81d",
+  "alerts": [],
+  "analog_cases": [
+    {
+      "case_id": "icu-fluid-01",
+      "case_sha256": "74fbf97dff80220a00c725c5e254aa849cfc8d736d2267c563392ad54bc50e27",
+      "distance": 0.82,
+      "matched_features": []
+    },
+    {
+      "case_id": "icu-aki-01",
+      "case_sha256": "2378f88eedc265467e920f5cf1c812d937c6c5a0dc245d340b88b7d2f5482d5a",
+      "distance": 2.02,
+      "matched_features": []
+    }
+  ],
+  "case_id": "icu-stable-01",
+  "completeness": {
+    "certificate_sha256": "227c96543f86d0fd98861374fc3f5fb1c3eabe9d9a13772651adcc994a0d7848",
+    "missing": [],
+    "missing_concepts": [],
+    "present": [],
+    "required_set": [],
+    "verdict": "CLEAR"
+  },
+  "lit_index_root": "73b3c4c4e684b92f619aaa48e2fb95e128117b9e63e5bce92d472201ae146637",
+  "note": "synthetic — no PHI; pack_hash binds trajectory+required+retrieved+completeness",
+  "pack_hash": "cefc805bad22c4dc91da8dcfb20a50a47fcce5dc45adf1bc9b071ddde455cbcb",
+  "pack_sig": "3035374b0b2e399fd80793533a128e38511c309bff0409f9b039e7c5a242406cd43575ae33b964a8445532682cc5df19181bc0c20057933343b26904744e920b",
+  "patient_memory_root": "d9d6272c1abf5aa0aa1a13dfb0e76d629c2691cdd2767ff89ea6cbc890278639",
+  "required_protocols": {
+    "docs": [],
+    "set": [],
+    "source": {
+      "case_required_docs": [],
+      "registry_required": []
+    }
+  },
+  "retrieved": [
+    {
+      "concepts": [
+        "aki",
+        "fluid_balance",
+        "hyperkalemia",
+        "nephrotoxin",
+        "oliguria"
+      ],
+      "doc_id": "aki-kdigo.md",
+      "doc_sha256": "794d5b69375c579fe817701ba215f1f0299b199fa9e9996c721982bca843e3f2",
+      "role": null,
+      "score": 18,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 18,
+        "total": 18
+      }
+    },
+    {
+      "concepts": [
+        "aki",
+        "fluid_balance",
+        "oliguria"
+      ],
+      "doc_id": "fluid-stewardship.md",
+      "doc_sha256": "af440e379f52bbcd7afcf9fd26864131513d25df5f09aa6252aa94e67a9e3d76",
+      "role": null,
+      "score": 9,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 9,
+        "total": 9
+      }
+    },
+    {
+      "concepts": [
+        "aki",
+        "hyperkalemia",
+        "nephrotoxin"
+      ],
+      "doc_id": "hyperkalemia-management.md",
+      "doc_sha256": "5bc5257e538db0fd96ffb189a09156ad7aa6e7d6777f1adee1dd2821456a1483",
+      "role": null,
+      "score": 8,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 8,
+        "total": 8
+      }
+    },
+    {
+      "concepts": [],
+      "doc_id": "discharge-criteria.md",
+      "doc_sha256": "985691de332139d114deab3012db8a07e09b29751eb6d2acceb9e973f5e60cf5",
+      "role": null,
+      "score": 2,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 2,
+        "total": 2
+      }
+    },
+    {
+      "concepts": [],
+      "doc_id": "cap-pathway.md",
+      "doc_sha256": "a52604704a7291922c264b121beff27bf4f18595cc8cce4e64df4874fcb30dab",
+      "role": null,
+      "score": 1,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 1,
+        "total": 1
+      }
+    },
+    {
+      "concepts": [
+        "sepsis"
+      ],
+      "doc_id": "qsofa-screen.md",
+      "doc_sha256": "f9818575be378d1ba06ca3f51208b7be461b259657c2eb82d679a683ddd52737",
+      "role": null,
+      "score": 1,
+      "score_breakdown": {
+        "concept": 0,
+        "role": 0,
+        "term": 1,
+        "total": 1
+      }
+    }
+  ],
+  "scenario": "stable-control",
+  "schema": "alexandria.pack.v1",
+  "trajectory_digest": {
+    "baselines": {
+      "creatinine": {
+        "source": "case.baseline_creatinine",
+        "value": 0.8
+      },
+      "fluid_balance_cum_ml": {
+        "source": "stream_first_point",
+        "value": -200
+      },
+      "k": {
+        "source": "stream_first_point",
+        "value": 4.0
+      },
+      "map": {
+        "source": "stream_first_point",
+        "value": 90
+      },
+      "rr": {
+        "source": "stream_first_point",
+        "value": 15
+      },
+      "spo2": {
+        "source": "stream_first_point",
+        "value": 98
+      },
+      "urine_ml": {
+        "source": "stream_first_point",
+        "value": 85
+      }
+    },
+    "deviation_features": [],
+    "hours": [
+      "15:00",
+      "16:00",
+      "17:00",
+      "18:00",
+      "19:00"
+    ],
+    "stream_sha256": "cdf26b4a8a5b8e3b1e72fb1badb252b12cd803deed4c5e4d460da886046a41b1",
+    "streams": {
+      "creatinine": [
+        0.9,
+        0.9,
+        0.9,
+        0.9,
+        0.9
+      ],
+      "fluid_balance_cum_ml": [
+        -200.0,
+        -250.0,
+        -300.0,
+        -320.0,
+        -350.0
+      ],
+      "k": [
+        4.0,
+        4.1,
+        4.1,
+        4.2,
+        4.1
+      ],
+      "map": [
+        90.0,
+        91.0,
+        90.0,
+        89.0,
+        90.0
+      ],
+      "rr": [
+        15.0,
+        15.0,
+        14.0,
+        15.0,
+        15.0
+      ],
+      "spo2": [
+        98.0,
+        98.0,
+        98.0,
+        98.0,
+        98.0
+      ],
+      "urine_ml": [
+        85.0,
+        90.0,
+        80.0,
+        88.0,
+        92.0
+      ]
+    }
+  },
+  "what_not_to_do": []
+}
