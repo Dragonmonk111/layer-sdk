@@ -1047,6 +1047,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8d4a3bb8b1e0c1050499d1815f5ab16d04f0959b233085fb31653fbfc9d98f9"
 
 [[package]]
+name = "classic-mceliece-rust"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62a9b6d27e553269a76625911aa8cf6afaa8659f1b0c85b410cb5f51a87183d9"
+dependencies = [
+ "rand 0.8.5",
+ "sha3",
+ "zeroize",
+]
+
+[[package]]
 name = "claw-checkpoint"
 version = "0.5.0"
 dependencies = [
@@ -3208,6 +3219,7 @@ version = "0.1.0"
 dependencies = [
  "axum 0.7.6",
  "chacha20poly1305",
+ "classic-mceliece-rust",
  "curve25519-dalek-ng",
  "hex",
  "ml-kem",

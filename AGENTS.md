@@ -1,5 +1,16 @@
 # JunoClaw — Agent Operating Rules
 
+## Ceremony memory chain (NON-NEGOTIABLE — read first)
+
+**Before designing, scripting, or rehearsing ANY reshare/cutover ceremony,
+read `docs/RESHARE-LESSONS.md` in full, then the previous ceremony's
+artifacts in `g2-window/ceremony-r<n>/`.** Every rule in that file was paid
+for with a live-chain incident. R5 shipped fleet-wide config defects (no
+[state_sync] in incumbent tomls, stale restart_anchors, weak donor gates)
+that cost 24h of public cadence degradation — because lessons from R2/R3
+were not in the room when the tomls were written. The memory chain is the
+only defense: R(n+1) begins where Rn ended, never from scratch.
+
 ## Ceremony secret handling (NON-NEGOTIABLE)
 
 1. **Never serve a directory over HTTP without auditing its contents first.**
@@ -442,3 +453,30 @@ ancestor" (that invariant is what saved the chain on Oct-21).
     (`layer-sdk` branch `commonware`). Untracked `dist/` binaries and
     ceremony scratch were the only losses — all had live copies on
     operator hosts or were rebuildable.
+
+## Classic McEliece tranche (2026-12-25) — envelope v3 complete
+
+- **Validation complete, all five days green** (harness `/c/tmp/mce-kat`, logs day2..5.log):
+  day-2 robustness 8/8; day-3 cross-implementation interop (pqcrypto-classicmceliece
+  vs classic-mceliece-rust) 8/8 both directions incl. sk portability; day-4 seeded-keygen
+  determinism 6/6 byte-identical across processes; **day-5 official round-4 KATs 10/10
+  byte-exact** (mceliece6688128f vectors from classic.mceliece.org/nist/mceliece-kat-20221023.tar.gz,
+  NIST AES-256-CTR-DRBG per-testcase seeding, keypair+encapsulate on one continuous stream).
+- **jc-share v3 shipped** (commit e49de48, commonware): scheme
+  `x25519-mceliece6688128f-xchacha20poly1305-v3`, same hybrid construction as v2.
+  Verified: roundtrip byte-identical, wrong-seed + corrupted-ct rejected at AEAD,
+  v1/v2 backwards compat intact. Release-build numbers: keygen ~1.4s, encaps 0.4s.
+- **Operational traps, hard-won:**
+  1. `keypair_boxed` returns `(PublicKey, SecretKey)` — NOT (sk, pk).
+  2. keygen overflows any normal stack — `mce_keys_from_seed` spawns its own
+     256MB-stack thread internally; never call keypair_boxed on a main thread.
+  3. cat-5 pubkeys are 1,044,992 raw bytes (~2MB hex) — far beyond OS argv
+     limits. `--mce-to @path` file references are mandatory, never CLI args.
+  4. Windows debug builds run keygen in ~73s vs ~1.4s release — never
+     benchmark or demo debug binaries.
+  5. Python on Windows defaults to cp1252 in open() — any canonicalization/
+     hashing work MUST pass encoding='utf-8' explicitly or em-dashes silently
+     mojibake and every hash mismatches for reasons indistinguishable from tampering.
+- Unresolved: operator key-distribution format for 1MB pubkeys (registry/keyserver
+  vs file-exchange), official KAT harness lives in /c/tmp (not committed anywhere —
+  harness portability if machine changes).
