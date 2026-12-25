@@ -29,9 +29,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCHEME: &str = "x25519-xchacha20poly1305-v1";
 const SCHEME_V2: &str = "x25519-mlkem768-xchacha20poly1305-v2";
+const SCHEME_V3: &str = "x25519-mceliece6688128f-xchacha20poly1305-v3";
 const DOMAIN_SHARE: &[u8] = b"junoclaw-share-v1";
 const DOMAIN_DEALING: &[u8] = b"junoclaw-dealing-v1";
 const DOMAIN_KEM_SEED: &[u8] = b"junoclaw-kem-v1";
+const DOMAIN_MCE_SEED: &[u8] = b"junoclaw-mce-v1";
 
 fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
@@ -162,14 +164,52 @@ fn aead_key_v2(domain: &[u8], x_shared: &[u8; 32], kem_shared: &[u8]) -> [u8; 32
     k
 }
 
+// v3: identical combiner shape, Classic McEliece shared secret in the KEM
+// slot. Same security argument with a 1978 pedigree in the PQ position.
+fn aead_key_v3(domain: &[u8], x_shared: &[u8; 32], mce_shared: &[u8]) -> [u8; 32] {
+    aead_key_v2(domain, x_shared, mce_shared)
+}
+
+// v3 recipient keys: derived deterministically from the operator seed, same
+// doctrine as v2 — no new key material enters the ceremony inventory.
+// Determinism proven in mce-kat day-4 (identical fingerprints across
+// processes); wire-format interop vs the reference C implementation proven
+// in day-3. classic-mceliece-rust needs a large stack for keygen — callers
+// run inside the big-stack thread spawned in main.
+fn mce_keys_from_seed(
+    seed: &[u8],
+) -> (
+    classic_mceliece_rust::PublicKey<'static>,
+    classic_mceliece_rust::SecretKey<'static>,
+) {
+    // keygen needs a huge stack (mceliece6688128f control matrices) — always
+    // run it on a dedicated big-stack thread so no caller can overflow.
+    let seed = seed.to_vec();
+    std::thread::Builder::new()
+        .stack_size(256 * 1024 * 1024)
+        .spawn(move || {
+            let state: [u8; 32] = sha2::Sha256::new()
+                .chain_update(DOMAIN_MCE_SEED)
+                .chain_update(&seed)
+                .finalize()
+                .into();
+            let mut rng = SeedRng::new(state);
+            classic_mceliece_rust::keypair_boxed(&mut rng)
+        })
+        .expect("spawn mce keygen thread")
+        .join()
+        .expect("mce keygen thread panicked")
+}
+
 fn seal_bytes(domain: &[u8], recipient_ed_hex: &str, plaintext: &[u8]) -> EncField {
-    seal_inner(domain, recipient_ed_hex, None, plaintext)
+    seal_inner(domain, recipient_ed_hex, None, None, plaintext)
 }
 
 fn seal_inner(
     domain: &[u8],
     recipient_ed_hex: &str,
     recipient_kem_hex: Option<&str>,
+    recipient_mce_hex: Option<&str>,
     plaintext: &[u8],
 ) -> EncField {
     use chacha20poly1305::aead::{Aead, KeyInit};
@@ -177,6 +217,34 @@ fn seal_inner(
     let recip = x25519_dalek::PublicKey::from(x25519_pub_from_ed_pub(&ed));
     let eph = x25519_dalek::StaticSecret::random_from_rng(OsRng);
     let shared = eph.diffie_hellman(&recip);
+
+    // v3 takes precedence when a McEliece recipient key is given — the
+    // stronger envelope always wins over the lighter one.
+    if let Some(mce_hex) = recipient_mce_hex {
+        let pk_bytes = hex::decode(mce_hex.trim()).expect("bad recipient mce pub hex");
+        let pk_box: Box<[u8; 1044992]> = pk_bytes
+            .into_boxed_slice()
+            .try_into()
+            .expect("recipient mce pubkey must be 1044992 bytes (mceliece6688128f)");
+        let pk = classic_mceliece_rust::PublicKey::from(pk_box);
+        let (mce_ct, mce_ss) =
+            classic_mceliece_rust::encapsulate_boxed(&pk, &mut rand::rngs::OsRng);
+        let key = aead_key_v3(domain, shared.as_bytes(), mce_ss.as_array());
+        let cipher =
+            chacha20poly1305::XChaCha20Poly1305::new_from_slice(&key).expect("key length");
+        let mut nonce = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let ct = cipher
+            .encrypt(chacha20poly1305::XNonce::from_slice(&nonce), plaintext)
+            .expect("aead encrypt");
+        return EncField {
+            scheme: SCHEME_V3.to_string(),
+            ephem_hex: hex::encode(x25519_dalek::PublicKey::from(&eph).to_bytes()),
+            nonce_hex: hex::encode(nonce),
+            ct_hex: hex::encode(ct),
+            kem_ct_hex: Some(hex::encode(mce_ct.as_array())),
+        };
+    }
 
     let (key, scheme, kem_ct_hex) = match recipient_kem_hex {
         Some(kem_hex) => {
@@ -223,7 +291,14 @@ fn unseal_with(domain: &[u8], enc: &EncField, my_seed: &[u8]) -> Option<Vec<u8>>
     let eph_bytes: [u8; 32] = hex::decode(&enc.ephem_hex).ok()?.try_into().ok()?;
     let shared = me.diffie_hellman(&x25519_dalek::PublicKey::from(eph_bytes));
 
-    let key = if enc.scheme == SCHEME_V2 {
+    let key = if enc.scheme == SCHEME_V3 {
+        let (_pk, sk) = mce_keys_from_seed(my_seed);
+        let ct_bytes = hex::decode(enc.kem_ct_hex.as_deref()?).ok()?;
+        let ct_arr: [u8; 208] = ct_bytes.as_slice().try_into().ok()?;
+        let mce_ct = classic_mceliece_rust::Ciphertext::from(ct_arr);
+        let mce_ss = classic_mceliece_rust::decapsulate_boxed(&mce_ct, &sk);
+        aead_key_v3(domain, shared.as_bytes(), mce_ss.as_array())
+    } else if enc.scheme == SCHEME_V2 {
         use ml_kem::kem::Decapsulate;
         let (dk, _ek) = kem_keys_from_seed(my_seed);
         let ct_bytes = hex::decode(enc.kem_ct_hex.as_deref()?).ok()?;
@@ -245,12 +320,25 @@ fn unseal_with(domain: &[u8], enc: &EncField, my_seed: &[u8]) -> Option<Vec<u8>>
 
 fn unseal_bytes(enc: &EncField, my_seed: &[u8]) -> Vec<u8> {
     assert!(
-        enc.scheme == SCHEME || enc.scheme == SCHEME_V2,
+        enc.scheme == SCHEME || enc.scheme == SCHEME_V2 || enc.scheme == SCHEME_V3,
         "unknown seal scheme"
     );
     unseal_with(DOMAIN_SHARE, enc, my_seed)
         .or_else(|| unseal_with(DOMAIN_DEALING, enc, my_seed))
         .expect("unseal failed — wrong seed, or file not addressed to this key")
+}
+
+// "--flag <hex>" inline, or "--flag @/path/to/file" for material too large
+// for the command line (the 1 MB McEliece public key is exactly that).
+fn load_hex_or_file(arg: &str) -> String {
+    if let Some(path) = arg.strip_prefix('@') {
+        String::from_utf8(std::fs::read(path).expect("hex file unreadable"))
+            .expect("hex file not utf8")
+            .trim()
+            .to_string()
+    } else {
+        arg.trim().to_string()
+    }
 }
 
 fn load_seed(arg: &str) -> Vec<u8> {
@@ -518,10 +606,11 @@ async fn main() {
         "seal" => {
             let to = take(rest, "--to").expect("--to required");
             let kem_to = take(rest, "--kem-to");
+            let mce_to = take(rest, "--mce-to").map(|v| load_hex_or_file(&v));
             let inp = take(rest, "--in").expect("--in required");
             let out = take(rest, "--out").expect("--out required");
             let pt = std::fs::read(&inp).expect("cannot read --in");
-            let enc = seal_inner(DOMAIN_SHARE, &to, kem_to.as_deref(), &pt);
+            let enc = seal_inner(DOMAIN_SHARE, &to, kem_to.as_deref(), mce_to.as_deref(), &pt);
             std::fs::write(&out, serde_json::to_string_pretty(&enc).unwrap()).unwrap();
             println!(
                 "sealed {} -> {} ({} bytes, {})",
@@ -536,6 +625,11 @@ async fn main() {
             let seed = load_seed(&take(rest, "--seed").expect("--seed required"));
             let (_dk, ek) = kem_keys_from_seed(&seed);
             println!("{}", hex::encode(ek.as_bytes()));
+        }
+        "mce-keygen" => {
+            let seed = load_seed(&take(rest, "--seed").expect("--seed required"));
+            let (pk, _sk) = mce_keys_from_seed(&seed);
+            println!("{}", hex::encode(pk.as_array()));
         }
         "ed-pub" => {
             use curve25519_dalek_ng::scalar::Scalar;
