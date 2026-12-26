@@ -529,14 +529,20 @@ fn main() -> Result<()> {
                 .filter(|l| !l.trim().is_empty())
                 .collect();
             let final_only = has("--final");
+            // MitrX evidence-on-the-go: the guideline corpus is consulted after
+            // every segment, so the literature surface evolves with the picture.
+            let corpus = consultpack::gp_seed_corpus();
             let mut cumulative = String::new();
             let mut verdicts = Vec::new();
+            let mut evidence_trail = Vec::new();
             for (i, line) in lines.iter().enumerate() {
                 if !cumulative.is_empty() {
                     cumulative.push(' ');
                 }
                 cumulative.push_str(line);
                 let concepts = concept::extract_concepts(&cumulative);
+                let retrieval = consultpack::retrieve_for_concepts(&concepts, &corpus, 3);
+                evidence_trail.push((i + 1, retrieval));
                 let v = copilot::compute_verdict(
                     &format!("cv-{:03}", i + 1),
                     &enc,
@@ -584,6 +590,25 @@ fn main() -> Result<()> {
                         q["ask_text"].as_str().unwrap_or("")
                     );
                 }
+                let seg = v["segment_count"].as_u64().unwrap_or(0) as usize;
+                if let Some((_, retrieval)) = evidence_trail.iter().find(|(s, _)| *s == seg) {
+                    let hits: Vec<String> = retrieval["documents"]
+                        .as_array()
+                        .iter()
+                        .flat_map(|a| a.iter())
+                        .filter(|d| d["score"].as_i64().unwrap_or(0) > 0)
+                        .map(|d| {
+                            format!(
+                                "{}({})",
+                                d["doc_id"].as_str().unwrap_or("?"),
+                                d["score"].as_i64().unwrap_or(0)
+                            )
+                        })
+                        .collect();
+                    if !hits.is_empty() {
+                        println!("  evidence: {}", hits.join(" "));
+                    }
+                }
             }
             if let Some(last) = verdicts.last() {
                 copilot::verify_verdict(last).map_err(anyhow::Error::msg)?;
@@ -613,6 +638,11 @@ fn main() -> Result<()> {
                     std::fs::write(&json_path, serde_json::to_string_pretty(&artifact)?)?;
                     std::fs::write(&html_path, audit::render_audit_html(&artifact, last))?;
                     println!("audit written: {} {}", json_path, html_path);
+                    if let Some((_, final_retrieval)) = evidence_trail.last() {
+                        let ev_path = format!("{}-evidence.json", base);
+                        std::fs::write(&ev_path, serde_json::to_string_pretty(final_retrieval)?)?;
+                        println!("evidence pack written: {}", ev_path);
+                    }
                 }
             }
         }
