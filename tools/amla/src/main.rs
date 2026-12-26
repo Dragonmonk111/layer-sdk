@@ -17,6 +17,7 @@ mod claimcheck;
 mod canon;
 mod concept;
 mod consultpack;
+mod audit;
 mod copilot;
 mod encounter;
 mod events;
@@ -591,6 +592,28 @@ fn main() -> Result<()> {
                     last["verdict_sha256"].as_str().unwrap_or(""),
                     last["bell_count"]
                 );
+                if has("--audit") {
+                    let artifact = audit::build_audit(last, now_ns());
+                    audit::verify_audit(&artifact, last).map_err(anyhow::Error::msg)?;
+                    let cov = artifact["summary"]["coverage_milli"].as_u64().unwrap_or(0);
+                    println!(
+                        "audit: coverage={}.{}% omissions={} red-flag-omissions={} sha256={}",
+                        cov / 10,
+                        cov % 10,
+                        artifact["omissions"].as_array().map(|a| a.len()).unwrap_or(0),
+                        artifact["summary"]["red_flag_omissions"],
+                        artifact["audit_sha256"].as_str().unwrap_or("")
+                    );
+                    let base = std::path::Path::new(&path)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("consult");
+                    let json_path = format!("{}-audit.json", base);
+                    let html_path = format!("{}-audit.html", base);
+                    std::fs::write(&json_path, serde_json::to_string_pretty(&artifact)?)?;
+                    std::fs::write(&html_path, audit::render_audit_html(&artifact, last))?;
+                    println!("audit written: {} {}", json_path, html_path);
+                }
             }
         }
         _ => usage(),
