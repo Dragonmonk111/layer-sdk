@@ -11,7 +11,9 @@
 //!   amla verify-pack <pack.json>
 //!   amla calibrate [--window N] [--out reports/]
 
+mod align;
 mod calibrate;
+mod claimcheck;
 mod canon;
 mod events;
 mod index;
@@ -20,6 +22,7 @@ mod moult;
 mod pack;
 mod patient;
 mod retrieve;
+mod speech_schema;
 mod version;
 
 use anyhow::Result;
@@ -53,7 +56,9 @@ fn usage() -> ! {
     eprintln!("  amla calibrate [--responses responses.jsonl] [--packs packs/] [--window N] [--out reports/]");
     eprintln!("  amla thresholds show|propose [--rules rules.json] [--report report.json] [--rationale text]");
     eprintln!("  amla moult <bundle.json|pack.json> [--refs id1,id2] [--contract <addr>]");
-    eprintln!("  amla liveness <tape.jsonl> [--at ts_ns] [--rules rules.json] [--replay]");
+    eprintln!("  amla liveness <tape.jsonl> [--at ts_ns] [--rules rules.json] [--replay]
+  amla align --a ta.txt --b tb.txt [--out alignment.json] [--id id] [--encounter key] [--at ts_ns]
+  amla claimcheck --claims claims.json [--out verdicts.json] [--note-sha x] [--claim-map-sha y]");
     std::process::exit(2);
 }
 
@@ -410,6 +415,98 @@ fn main() -> Result<()> {
                     std::process::exit(1);
                 }
                 println!("all classes fresh — silence is meaningful");
+            }
+        }
+        "align" => {
+            // speech vertical: deterministic two-channel transcript alignment
+            let a_path = flag("--a").unwrap_or_else(|| usage());
+            let b_path = flag("--b").unwrap_or_else(|| usage());
+            let text_a = std::fs::read_to_string(&a_path)?;
+            let text_b = std::fs::read_to_string(&b_path)?;
+            let id = flag("--id").unwrap_or_else(|| "align-cli".to_string());
+            let enc = flag("--encounter").unwrap_or_else(|| "enc-cli".to_string());
+            let sha_a = canon::sha256_hex(text_a.as_bytes());
+            let sha_b = canon::sha256_hex(text_b.as_bytes());
+            let now = flag("--at")
+                .map(|s| s.parse::<u64>())
+                .transpose()?
+                .unwrap_or_else(now_ns);
+            let alignment = align::compute_alignment(
+                &id, &enc, "chanA", &text_a, &sha_a, "chanB", &text_b, &sha_b, now,
+            );
+            align::verify_alignment(&alignment).map_err(anyhow::Error::msg)?;
+            if let Some(out) = flag("--out") {
+                std::fs::write(&out, serde_json::to_string_pretty(&alignment)?)?;
+                println!("alignment written: {out}");
+            }
+            println!(
+                "alignment {}: spans={} divergences={} agreement={}/1000 sha256={}",
+                alignment["alignment_id"].as_str().unwrap_or(""),
+                alignment["span_count"],
+                alignment["divergence_count"],
+                alignment["agreement_ratio_milli"],
+                alignment["alignment_sha256"].as_str().unwrap_or("")
+            );
+            for sp in alignment["spans"].as_array().iter().flat_map(|a| a.iter()) {
+                if sp["kind"] == serde_json::json!("divergence") {
+                    println!(
+                        "  divergence: A[{}..{}]={:?} B[{}..{}]={:?}",
+                        sp["a_start"], sp["a_end"], sp["a_text"],
+                        sp["b_start"], sp["b_end"], sp["b_text"]
+                    );
+                }
+            }
+        }
+        "claimcheck" => {
+            // speech vertical: deterministic claim-verdict map over a claim map
+            let claims_path = flag("--claims").unwrap_or_else(|| usage());
+            let claims_json: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&claims_path)?)?;
+            // accept either a bare claim array or a full claim-map object
+            let claims = match claims_json.get("claims").and_then(|c| c.as_array()) {
+                Some(arr) => arr.clone(),
+                None => claims_json
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_else(|| usage()),
+            };
+            let note_sha = flag("--note-sha").unwrap_or_else(|| "uncommitted".to_string());
+            let cm_sha = flag("--claim-map-sha").unwrap_or_else(|| "uncommitted".to_string());
+            let enc = flag("--encounter").unwrap_or_else(|| "enc-cli".to_string());
+            let id = flag("--id").unwrap_or_else(|| "vm-cli".to_string());
+            let now = flag("--at")
+                .map(|s| s.parse::<u64>())
+                .transpose()?
+                .unwrap_or_else(now_ns);
+            let map = claimcheck::compute_verdict_map(&id, &enc, &note_sha, &cm_sha, &claims, now)
+                .map_err(anyhow::Error::msg)?;
+            claimcheck::verify_verdict_map(&map).map_err(anyhow::Error::msg)?;
+            if let Some(out) = flag("--out") {
+                std::fs::write(&out, serde_json::to_string_pretty(&map)?)?;
+                println!("verdict map written: {out}");
+            }
+            println!(
+                "verdict map {}: claims={} supported={} partial={} weak={} unbound={} flagged={}",
+                map["verdict_map_id"].as_str().unwrap_or(""),
+                map["claim_count"],
+                map["verdict_counts"]["supported"],
+                map["verdict_counts"]["partial"],
+                map["verdict_counts"]["weak"],
+                map["verdict_counts"]["unbound"],
+                map["flagged_count"]
+            );
+            for v in map["verdicts"].as_array().iter().flat_map(|a| a.iter()) {
+                let verdict = v["verdict"].as_str().unwrap_or("");
+                if verdict != "supported" {
+                    println!(
+                        "  {} {} containment={}/1000 missing={} flags={}",
+                        v["claim_id"].as_str().unwrap_or(""),
+                        verdict,
+                        v["containment_milli"],
+                        v["missing_words"],
+                        v["flags"]
+                    );
+                }
             }
         }
         _ => usage(),
