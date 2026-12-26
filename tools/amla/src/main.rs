@@ -15,6 +15,7 @@ mod align;
 mod calibrate;
 mod claimcheck;
 mod canon;
+mod copilot;
 mod encounter;
 mod events;
 mod index;
