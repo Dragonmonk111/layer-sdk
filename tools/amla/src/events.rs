@@ -42,7 +42,12 @@ pub fn make_event_at(
 }
 
 pub fn base_events(case: &Value, priv_key: &SigningKey) -> Vec<Value> {
-    let stream = &case["stream"];
+    // the stream event commits the EFFECTIVE stream view: identical bytes to
+    // the raw wide stream for legacy cases (preserving byte-compat), but
+    // materialized for series-only cases so bundle production cannot panic.
+    // Corrections/gaps resolve through the same semantics the pack consumes.
+    let eff_case = crate::patient::case_with_effective_stream(case);
+    let stream = &eff_case["stream"];
     let alerts = evaluate(case);
     let mut events = vec![
         make_event(
@@ -61,8 +66,8 @@ pub fn base_events(case: &Value, priv_key: &SigningKey) -> Vec<Value> {
             &json!({
                 "n_points": stream.as_array().map(|a| a.len()).unwrap_or(0),
                 "stream_sha256": canon_sha256(stream),
-                "hours": stream.as_array().unwrap().iter()
-                    .map(|p| p["hour"].clone()).collect::<Vec<_>>(),
+                "hours": stream.as_array().map(|rows| rows.iter()
+                    .map(|p| p["hour"].clone()).collect::<Vec<_>>()).unwrap_or_default(),
             }),
         ),
     ];

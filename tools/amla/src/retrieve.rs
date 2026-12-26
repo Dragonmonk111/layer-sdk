@@ -263,16 +263,26 @@ pub fn completeness_cert(
 }
 
 pub fn find_analogs(case: &Value, cases_dir: &Path, k: usize) -> Vec<Value> {
+    // operate on the effective-stream view for both the probe case and the
+    // corpus candidates: corrected/superseded values resolve, gaps are
+    // censored, and series-only cases materialize into comparable rows.
+    // Candidates whose effective last row lacks numeric k or urine_ml are
+    // skipped entirely — coercing absence to zero would fabricate a
+    // comparison against measurements that were never taken.
+    let eff_case = crate::patient::case_with_effective_stream(case);
     let my_feats: BTreeSet<String> = crate::patient::deviation_features(case)
         .iter()
         .map(|f| f["feature"].as_str().unwrap().to_string())
         .collect();
-    let my_k = case["stream"][case["stream"].as_array().unwrap().len() - 1]["k"]
-        .as_f64()
-        .unwrap_or(0.0);
-    let my_ur = case["stream"][case["stream"].as_array().unwrap().len() - 1]["urine_ml"]
-        .as_f64()
-        .unwrap_or(0.0);
+    let eff_rows = match eff_case["stream"].as_array() {
+        Some(rows) if !rows.is_empty() => rows,
+        _ => return Vec::new(),
+    };
+    let my_last = &eff_rows[eff_rows.len() - 1];
+    let (Some(my_k), Some(my_ur)) = (my_last["k"].as_f64(), my_last["urine_ml"].as_f64())
+    else {
+        return Vec::new();
+    };
     let my_id = case["case_id"].as_str().unwrap_or("");
     let mut out = Vec::new();
     for entry in std::fs::read_dir(cases_dir).unwrap() {
@@ -290,9 +300,14 @@ pub fn find_analogs(case: &Value, cases_dir: &Path, k: usize) -> Vec<Value> {
             .map(|f| f["feature"].as_str().unwrap().to_string())
             .collect();
         let shared: Vec<String> = my_feats.intersection(&of).cloned().collect();
-        let last = other["stream"].as_array().unwrap().len() - 1;
-        let ok = other["stream"][last]["k"].as_f64().unwrap_or(0.0);
-        let our = other["stream"][last]["urine_ml"].as_f64().unwrap_or(0.0);
+        let eff_other = crate::patient::case_with_effective_stream(&other);
+        let Some(orows) = eff_other["stream"].as_array().filter(|r| !r.is_empty()) else {
+            continue;
+        };
+        let olast = &orows[orows.len() - 1];
+        let (Some(ok), Some(our)) = (olast["k"].as_f64(), olast["urine_ml"].as_f64()) else {
+            continue;
+        };
         let distance =
             (-1.0 * shared.len() as f64) + (my_k - ok).abs() + (my_ur - our).abs() / 100.0;
         out.push(json!({

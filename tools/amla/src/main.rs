@@ -15,6 +15,7 @@ mod calibrate;
 mod canon;
 mod events;
 mod index;
+mod liveness;
 mod moult;
 mod pack;
 mod patient;
@@ -52,6 +53,7 @@ fn usage() -> ! {
     eprintln!("  amla calibrate [--responses responses.jsonl] [--packs packs/] [--window N] [--out reports/]");
     eprintln!("  amla thresholds show|propose [--rules rules.json] [--report report.json] [--rationale text]");
     eprintln!("  amla moult <bundle.json|pack.json> [--refs id1,id2] [--contract <addr>]");
+    eprintln!("  amla liveness <tape.jsonl> [--at ts_ns] [--rules rules.json] [--replay]");
     std::process::exit(2);
 }
 
@@ -324,6 +326,91 @@ fn main() -> Result<()> {
             let contract =
                 flag("--contract").unwrap_or_else(|| "<alexandria-contract-addr>".to_string());
             println!("\n# submit:\n{}", moult::exec_hint(&contract, &msg));
+        }
+        "liveness" => {
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let text = std::fs::read_to_string(path)?;
+            let mut tape = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                tape.push(serde_json::from_str::<serde_json::Value>(line)?);
+            }
+            let rules = match flag("--rules") {
+                Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
+                None => liveness::default_liveness_rules(),
+            };
+            if has("--replay") {
+                // replay evaluations at heartbeat cadence across the tape's
+                // committed time span; prints the transition-alert timeline
+                let times: Vec<u64> = tape
+                    .iter()
+                    .filter_map(|e| liveness::event_commit_ts_ns(e))
+                    .collect();
+                if times.is_empty() {
+                    println!("liveness replay: tape carries no committable timestamps");
+                    return Ok(());
+                }
+                let cadence = liveness::heartbeat_cadence_ns(&rules);
+                let start = *times.iter().min().unwrap();
+                let end = flag("--at")
+                    .map(|s| s.parse::<u64>())
+                    .transpose()?
+                    .unwrap_or_else(|| *times.iter().max().unwrap());
+                let mut eval_times = Vec::new();
+                let mut t = start;
+                while t <= end {
+                    eval_times.push(t);
+                    t += cadence;
+                }
+                let alerts = liveness::replay_tape(&tape, &eval_times, &rules);
+                println!(
+                    "liveness replay: {} evaluations over tape span, {} transition alerts",
+                    eval_times.len(),
+                    alerts.len()
+                );
+                for a in &alerts {
+                    println!(
+                        "  [{}] {} {} silence={}min severity={}",
+                        a["ts_ns"],
+                        a["data_class"].as_str().unwrap_or(""),
+                        a["transition"].as_str().unwrap_or(""),
+                        a["silence_duration_ns"].as_u64().unwrap_or(0) / 60_000_000_000,
+                        a["severity"].as_str().unwrap_or("")
+                    );
+                }
+                if alerts.iter().any(|a| !liveness::verify_liveness_alert(a)) {
+                    println!("ALERT HASH VERIFY FAIL");
+                    std::process::exit(1);
+                }
+            } else {
+                let eval_ts = flag("--at")
+                    .map(|s| s.parse::<u64>())
+                    .transpose()?
+                    .unwrap_or_else(now_ns);
+                let verdicts = liveness::evaluate_tape_freshness(&tape, eval_ts, &rules);
+                let mut any_blind = false;
+                println!("liveness evaluation at {eval_ts}:");
+                for v in &verdicts {
+                    let state = v["state"].as_str().unwrap_or("");
+                    if state == "blind" {
+                        any_blind = true;
+                    }
+                    println!(
+                        "  {:<24} {:<6} {}",
+                        v["data_class"].as_str().unwrap_or(""),
+                        state,
+                        v["missingness"].as_str().unwrap_or("")
+                    );
+                }
+                if any_blind {
+                    println!("BLINDNESS PRESENT — silence is not assurance");
+                    std::process::exit(1);
+                }
+                println!("all classes fresh — silence is meaningful");
+            }
         }
         _ => usage(),
     }

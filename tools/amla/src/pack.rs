@@ -8,7 +8,8 @@ use crate::canon::{
 };
 use crate::index::{load_lit_index, load_registry};
 use crate::patient::{
-    deviation_features_with, evaluate_with, get_series, load_or_build_patient_memory,
+    case_with_effective_stream, deviation_features_with, evaluate_with,
+    get_effective_series_points, get_series, load_or_build_patient_memory,
 };
 use crate::retrieve::{completeness_cert, find_analogs, retrieve_b_eff};
 use anyhow::{anyhow, Result};
@@ -59,6 +60,10 @@ pub fn build_evidence_pack_eff(
     effectiveness: Option<&Value>,
 ) -> Result<Value> {
     let pmem = load_or_build_patient_memory(case, memory_dir, false)?;
+    // Retrieval and analog matching are legacy wide-row consumers. Give them
+    // the effective clinical tape (non-superseded charted values; gaps omitted)
+    // rather than allowing correction objects or missing cells to coerce to 0.
+    let effective_case = case_with_effective_stream(case);
     let index = load_lit_index(index_path, corpus_dir)?;
     let registry = load_registry(registry_path)?;
 
@@ -101,7 +106,7 @@ pub fn build_evidence_pack_eff(
         .map(|(p, r, s)| (p.to_string(), r.to_string(), s))
         .collect();
     let ret = retrieve_b_eff(
-        case,
+        &effective_case,
         &alerts,
         &index,
         &registry,
@@ -109,7 +114,20 @@ pub fn build_evidence_pack_eff(
         6,
         effectiveness,
     );
-    let analogs = find_analogs(case, cases_dir, 2);
+    // find_analogs is a legacy consumer that indexes the last wide row
+    // directly and coerces absent values to zero. Use it only when the last
+    // effective row genuinely has both numeric inputs; otherwise analog
+    // matching would silently treat missingness as anuria/normal values.
+    let analog_inputs_present = effective_case["stream"]
+        .as_array()
+        .and_then(|rows| rows.last())
+        .map(|row| row["k"].is_number() && row["urine_ml"].is_number())
+        .unwrap_or(false);
+    let analogs = if analog_inputs_present {
+        find_analogs(&effective_case, cases_dir, 2)
+    } else {
+        Vec::new()
+    };
 
     let mut retrieved_ids: Vec<String> = Vec::new();
     for d in ret["retrieved"]
@@ -150,9 +168,31 @@ pub fn build_evidence_pack_eff(
     let cert = completeness_cert(&required_ids, &retrieved_ids, &required_concepts, &covered);
 
     let mut streams = Map::new();
-    for key in pmem["series"].as_object().unwrap_or(&Map::new()).keys() {
-        streams.insert(key.clone(), json!(get_series(&pmem, key)));
+    let mut series_resolution = Map::new();
+    let mut stream_points = Map::new();
+    if let Some(series_obj) = pmem["series"].as_object() {
+        for (key, series) in series_obj {
+            streams.insert(key.clone(), json!(get_series(&pmem, key)));
+            if series.get("resolution").is_some() {
+                series_resolution.insert(
+                    key.clone(),
+                    <Value as Clone>::clone(&series["resolution"]),
+                );
+                stream_points.insert(
+                    key.clone(),
+                    json!({
+                        "committed": <Value as Clone>::clone(&series["points"]),
+                        "effective": get_effective_series_points(&pmem, key),
+                    }),
+                );
+            }
+        }
     }
+    let source_stream_sha256 = canon_sha256(&case["stream"]);
+    let effective_stream_sha256 = canon_sha256(&effective_case["stream"]);
+    let series_sha256 = case.get("series").map(canon_sha256);
+    let chart_series_sha256 = case.get("chart_series").map(canon_sha256);
+    let series_input_present = series_sha256.is_some() || chart_series_sha256.is_some();
     let mut pack = json!({
         "schema": "alexandria.pack.v1",
         "case_id": case["case_id"],
@@ -161,11 +201,11 @@ pub fn build_evidence_pack_eff(
         "lit_index_root": index["index_root"],
         "trajectory_digest": {
             "streams": streams,
-            "hours": case["stream"].as_array().unwrap().iter()
+            "hours": effective_case["stream"].as_array().unwrap().iter()
                 .map(|p| p["hour"].clone()).collect::<Vec<_>>(),
             "baselines": pmem["baselines"],
             "deviation_features": deviation_features_with(case, &rules),
-            "stream_sha256": canon_sha256(&case["stream"]),
+            "stream_sha256": source_stream_sha256.clone(),
         },
         "alerts": alerts.iter().map(|(p, r, s)| json!({
             "priority": p, "rule": r, "reasons": [s],
@@ -185,6 +225,31 @@ pub fn build_evidence_pack_eff(
         "effectiveness_root": effectiveness_root,
         "note": "synthetic — no PHI; pack_hash binds trajectory+required+retrieved+completeness+knowledge-state provenance",
     });
+    // Correction/missingness evidence is additive. Pure legacy cases produce
+    // the pre-upgrade pack shape byte-identically; enriched tapes additionally
+    // carry the deterministic resolution view needed by pack consumers.
+    if !series_resolution.is_empty() || series_input_present || source_stream_sha256 != effective_stream_sha256 {
+        if let Some(digest) = pack["trajectory_digest"].as_object_mut() {
+            digest.insert(
+                "stream_semantics".to_string(),
+                json!("streams are effective non-superseded charted values; not_charted gaps are omitted, never zero"),
+            );
+            digest.insert(
+                "effective_stream_sha256".to_string(),
+                json!(effective_stream_sha256),
+            );
+            if let Some(sha) = series_sha256 {
+                digest.insert("series_sha256".to_string(), json!(sha));
+            }
+            if let Some(sha) = chart_series_sha256 {
+                digest.insert("chart_series_sha256".to_string(), json!(sha));
+            }
+            if !series_resolution.is_empty() {
+                digest.insert("series_resolution".to_string(), Value::Object(series_resolution));
+                digest.insert("stream_points".to_string(), Value::Object(stream_points));
+            }
+        }
+    }
     pack["pack_hash"] = json!(canon_sha256(&pack));
     if let Some(key) = priv_key {
         pack["agent_pubkey"] = json!(pubkey_hex(key));
