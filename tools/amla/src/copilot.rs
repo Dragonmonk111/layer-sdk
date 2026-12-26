@@ -210,6 +210,83 @@ pub const BELL_RULES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+
+/// Collective-denial resolution for distributed question-answer patterns.
+/// Clinical speech runs: "any visual changes nausea or vomiting?" / "no,
+/// none of that" — the denial is a stand-alone clause answering the whole
+/// preceding question clause. Extraction-level windows cannot cross the
+/// sentence break (by design — cross-sentence scope is unsafe in general),
+/// so this pass resolves the pattern at the consultation level where the
+/// question-answer structure is visible.
+///
+/// Deterministic v1 semantics:
+/// - clauses split on . ? ! and newlines;
+/// - a DENIAL clause consists solely of denial filler (no, none, nothing,
+///   of, that, like, not, really, never) — "no none of that", "no";
+/// - the clause immediately before a denial is its answer clause ONLY if it
+///   reads as a question/listing (contains any/some/every or ends with a
+///   symptom list — v1 approximation: presence of the word "any" or at
+///   least two symptom mentions);
+/// - every symptom canonical mentioned in the answer clause is collectively
+///   denied AT the denial position;
+/// - positional recency: a later non-negated mention of the same canonical
+///   re-affirms it (the denial covers only what preceded it).
+fn collective_denials(text: &str) -> Vec<(String, usize)> {
+    const DENIAL_FILLER: &[&str] = &["no", "none", "nothing", "of", "that", "like", "not", "really", "never", "nope"];
+    let lower = text.to_lowercase();
+    // clause split positions on . ? ! newline
+    let mut clauses: Vec<(usize, String)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_start = 0usize;
+    for (i, c) in lower.char_indices() {
+        if cur.trim().is_empty() && !c.is_whitespace() {
+            cur_start = i;
+        }
+        if c == '.' || c == '?' || c == '!' || c == '\n' {
+            if !cur.trim().is_empty() {
+                clauses.push((cur_start, cur.trim().to_string()));
+            }
+            cur = String::new();
+        } else {
+            cur.push(c);
+        }
+    }
+    if !cur.trim().is_empty() {
+        clauses.push((cur_start, cur.trim().to_string()));
+    }
+    let mut out = Vec::new();
+    for idx in 1..clauses.len() {
+        let (dpos, clause) = &clauses[idx];
+        let words: Vec<&str> = clause.split_whitespace().collect();
+        if words.is_empty() || words.len() > 6 {
+            continue;
+        }
+        let is_denial = words.iter().all(|w| DENIAL_FILLER.contains(w))
+            && words.iter().any(|w| *w == "no" || *w == "none" || *w == "never" || *w == "nope");
+        if !is_denial {
+            continue;
+        }
+        let (_, prev) = &clauses[idx - 1];
+        let mention_count = crate::concept::SYMPTOM_LEXICON
+            .iter()
+            .filter(|(form, _)| prev.contains(form))
+            .count();
+        let is_questionish = prev.contains("any") || mention_count >= 2;
+        if !is_questionish {
+            continue;
+        }
+        // lexicon is flat (surface_form, canonical) pairs — group by canonical
+        let mut canons: Vec<&str> = Vec::new();
+        for (form, canon) in crate::concept::SYMPTOM_LEXICON {
+            if prev.contains(form) && !canons.contains(canon) {
+                canons.push(canon);
+                out.push((canon.to_string(), *dpos));
+            }
+        }
+    }
+    out
+}
+
 fn text_matches(text: &str, patterns: &[&str]) -> bool {
     let lower = text.to_lowercase();
     patterns.iter().any(|p| lower.contains(p))
@@ -454,9 +531,21 @@ pub fn compute_verdict(
     suggestions.sort_by_key(|(p, _)| *p);
     let suggested_questions: Vec<Value> = suggestions.into_iter().map(|(_, v)| v).collect();
 
-    // clinical picture: concepts partitioned by polarity
-    let mut positive = Vec::new();
-    let mut negated = Vec::new();
+    // clinical picture: concepts partitioned by polarity, with
+    // collective-denial resolution — a canonical mentioned positively inside
+    // a question that was collectively denied is re-bucketed as negated,
+    // unless a later non-negated mention re-affirms it (positional recency
+    // approximated by last textual occurrence of any surface form).
+    // polarity resolution: last mention wins. Concepts are emitted in textual
+    // order by extraction, so sequential overwrite approximates recency — a
+    // symptom positively mentioned in a clinician's screening question and
+    // negated in the patient's answer resolves negative. Collective denials
+    // then override any positive whose last textual occurrence precedes the
+    // denial clause.
+    let denials = collective_denials(cumulative_text);
+    let lower_text = cumulative_text.to_lowercase();
+    let mut polarity: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+    let mut order: Vec<String> = Vec::new();
     for c in concepts {
         let canon = c
             .get("canonical")
@@ -464,14 +553,42 @@ pub fn compute_verdict(
             .and_then(Value::as_str)
             .unwrap_or("");
         let cat = c.get("category").and_then(Value::as_str).unwrap_or("");
-        if cat == "symptom" {
-            if c.get("negated") == Some(&json!(true)) {
-                negated.push(canon.to_string());
-            } else {
-                positive.push(canon.to_string());
+        if cat != "symptom" || canon.is_empty() {
+            continue;
+        }
+        let canon_string = canon.to_string();
+        let extractively_negated = c.get("negated") == Some(&json!(true));
+        if !polarity.contains_key(&canon_string) {
+            order.push(canon_string.clone());
+        }
+        polarity.insert(canon_string, !extractively_negated);
+    }
+    for (dc, dpos) in &denials {
+        let mut last_pos = 0usize;
+        for (form, cn) in crate::concept::SYMPTOM_LEXICON {
+            if cn == dc {
+                if let Some(p) = lower_text.rfind(form) {
+                    last_pos = last_pos.max(p);
+                }
             }
         }
+        if *dpos > last_pos.saturating_sub(1) {
+            if !polarity.contains_key(dc) {
+                order.push(dc.clone());
+            }
+            polarity.insert(dc.clone(), false);
+        }
     }
+    let positive: Vec<String> = order
+        .iter()
+        .filter(|k| polarity.get(*k) == Some(&true))
+        .cloned()
+        .collect();
+    let negated: Vec<String> = order
+        .iter()
+        .filter(|k| polarity.get(*k) == Some(&false))
+        .cloned()
+        .collect();
 
     let mut verdict = json!({
         "schema": "alexandria.consult-verdict.v1",
@@ -643,6 +760,7 @@ mod tests {
         assert!(!bells.iter().any(|b| b["severity"] == json!("critical")),
             "no critical bells when red flags excluded: {:?}", bells);
     }
+
 
     #[test]
     fn determinism_and_tamper() {

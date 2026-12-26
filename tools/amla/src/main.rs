@@ -15,6 +15,8 @@ mod align;
 mod calibrate;
 mod claimcheck;
 mod canon;
+mod concept;
+mod consultpack;
 mod copilot;
 mod encounter;
 mod events;
@@ -511,6 +513,84 @@ fn main() -> Result<()> {
                         v["flags"]
                     );
                 }
+            }
+        }
+        "copilot" => {
+            // streaming consultation companion: lines of the transcript file
+            // are segments in arrival order; the verdict is recomputed
+            // cumulatively after each segment — the evolving clinical picture,
+            // suggested questions, and the bells, as the consultation unfolds.
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let text = std::fs::read_to_string(&path)?;
+            let enc = flag("--encounter").unwrap_or_else(|| "enc-copilot".to_string());
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            let final_only = has("--final");
+            let mut cumulative = String::new();
+            let mut verdicts = Vec::new();
+            for (i, line) in lines.iter().enumerate() {
+                if !cumulative.is_empty() {
+                    cumulative.push(' ');
+                }
+                cumulative.push_str(line);
+                let concepts = concept::extract_concepts(&cumulative);
+                let v = copilot::compute_verdict(
+                    &format!("cv-{:03}", i + 1),
+                    &enc,
+                    (i + 1) as u64,
+                    &concepts,
+                    &cumulative,
+                    now_ns() + i as u64,
+                );
+                verdicts.push(v);
+            }
+            let show: Vec<&serde_json::Value> = if final_only {
+                verdicts.iter().rev().take(1).collect()
+            } else {
+                verdicts.iter().collect()
+            };
+            for v in show {
+                println!(
+                    "== segment {} == bells={} suggestions={}",
+                    v["segment_count"],
+                    v["bell_count"],
+                    v["suggested_questions"].as_array().map(|a| a.len()).unwrap_or(0)
+                );
+                let pic = &v["picture"];
+                println!(
+                    "  picture: +{:?} -{:?}",
+                    pic["positive_symptoms"], pic["negated_symptoms"]
+                );
+                for b in v["bells"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!(
+                        "  BELL [{}] {}: {}",
+                        b["severity"].as_str().unwrap_or(""),
+                        b["rule"].as_str().unwrap_or(""),
+                        b["reason"].as_str().unwrap_or("")
+                    );
+                }
+                for q in v["suggested_questions"]
+                    .as_array()
+                    .iter()
+                    .flat_map(|a| a.iter())
+                    .take(4)
+                {
+                    println!(
+                        "  ask [{}]: {}",
+                        q["criticality"].as_str().unwrap_or(""),
+                        q["ask_text"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            if let Some(last) = verdicts.last() {
+                copilot::verify_verdict(last).map_err(anyhow::Error::msg)?;
+                println!(
+                    "final verdict sha256={} bells={}",
+                    last["verdict_sha256"].as_str().unwrap_or(""),
+                    last["bell_count"]
+                );
             }
         }
         _ => usage(),
