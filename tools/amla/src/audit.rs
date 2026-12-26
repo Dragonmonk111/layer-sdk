@@ -256,7 +256,7 @@ pub fn render_audit_html(artifact: &Value, verdict: &Value) -> String {
 
     format!(
         r#"<!DOCTYPE html>
-<html><head><meta charset="utf-8"><title>Dimitrex Consultation Audit — {enc}</title>
+<html><head><meta charset="utf-8"><title>MitrX Consultation Audit — {enc}</title>
 <style>
 body{{font-family:Georgia,serif;max-width:900px;margin:2em auto;padding:0 1em;color:#1c1c1c;background:#fafaf7}}
 h1{{font-size:1.6em;border-bottom:2px solid #2c2c2c;padding-bottom:.3em}}
@@ -268,7 +268,7 @@ th{{background:#efeee7}}
 .scope{{font-size:.85em;color:#666;font-style:italic;margin-top:2em;border-top:1px solid #ccc;padding-top:.8em}}
 .bignum{{font-size:2.4em;font-weight:bold}}
 </style></head><body>
-<h1>Dimitrex — Consultation Audit — {enc}</h1>
+<h1>MitrX — Consultation Audit — {enc}</h1>
 <p><span class="bignum">{cov_major}.{cov_minor}%</span> checklist coverage &nbsp;·&nbsp; {resolved}/{total} items resolved &nbsp;·&nbsp; {redom} red-flag omission(s) &nbsp;·&nbsp; {nbells} bell(s)</p>
 <h2>Clinical picture at close</h2>
 <p><b>Positive:</b> {pos}<br><b>Excluded:</b> {neg}</p>
