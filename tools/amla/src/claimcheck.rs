@@ -43,6 +43,88 @@ pub const NEGATION_CUES: &[&str] = &[
     "absence", "absent", "noncontributory", "unremarkable",
 ];
 
+/// Tier 2 — committed vocabulary expansion, version eq-v001.
+///
+/// Equivalence classes for containment measurement: a claim content word
+/// counts as present in the evidence if ANY member of its class appears.
+/// The classes are fixed, committed provenance — they are part of the
+/// measurement instrument, versioned exactly like the scoring parameters,
+/// and carried in every verdict map's params so any re-verifier applies
+/// the identical expansion.
+///
+/// Design notes:
+/// - Person classes bridge first-person speech to third-person notes.
+///   KNOWN LIMITATION, disclosed and measured: "i"/"me"/"my" are ambiguous —
+///   clinicians speak first-person too — so expansion trades precision for
+///   recall. The trade is committed and quantified on the planted corpus.
+/// - Negation forms are grouped for CONTAINMENT only. The negation-cue
+///   taxonomy deliberately keeps them distinct — containment measures topic
+///   presence; the cue flags measure negation form. Different instruments.
+/// - Directional classes (increase/decrease) are strictly separated — an
+///   increase must never match a decrease.
+/// - Phrase-level synonyms ("heart attack" = "myocardial infarction") are
+///   deferred to v002: single-token expansion cannot represent them honestly.
+pub const EQUIVALENCE_VERSION: &str = "eq-v001";
+pub const EQUIVALENCE_CLASSES: &[&[&str]] = &[
+    // self-reference: patient speech is first-person, notes third-person
+    &["patient", "i", "me", "my"],
+    // experience/report verbs across registers
+    &[
+        "reports", "reported", "describes", "described", "complains", "complained", "have",
+        "having", "has", "had", "got", "feel", "feels", "feeling", "felt", "experienced",
+    ],
+    // negation forms — CONTAINMENT grouping only, cue taxonomy unaffected
+    &["denies", "denied", "no", "not", "never", "none", "without"],
+    // symptom vocabulary
+    &["headache", "headaches", "cephalalgia"],
+    &[
+        "breath", "breathing", "breathless", "breathlessness", "dyspnoea", "dyspnea", "sob",
+        "shortness",
+    ],
+    &["nausea", "nauseous", "sick", "sickness"],
+    &["medication", "medications", "medicines", "medicine", "tablets", "pills", "meds"],
+    // directionality — strictly separated
+    &["increase", "increased", "increasing", "raised", "up", "higher"],
+    &["decrease", "decreased", "decreasing", "reduced", "lower", "down"],
+    // measurement vocabulary
+    &["milligrams", "milligram", "mg"],
+    // number words one..ten and digits
+    &["one", "1"],
+    &["two", "2"],
+    &["three", "3"],
+    &["four", "4"],
+    &["five", "5"],
+    &["six", "6"],
+    &["seven", "7"],
+    &["eight", "8"],
+    &["nine", "9"],
+    &["ten", "10"],
+];
+
+/// All classmates of a word across the committed classes (including the word
+/// itself). Linear scan — classes are small and fixed.
+fn classmates(w: &str) -> Vec<&str> {
+    let mut out = vec![w];
+    for class in EQUIVALENCE_CLASSES {
+        if class.contains(&w) {
+            for member in class.iter() {
+                if *member != w && !out.contains(member) {
+                    out.push(*member);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Tier-2 containment: present if the word itself or any classmate appears
+/// in the evidence token stream.
+fn word_present(w: &str, ewords: &[String]) -> bool {
+    classmates(w)
+        .iter()
+        .any(|c| ewords.iter().any(|e| e == c))
+}
+
 fn is_stopword(w: &str) -> bool {
     STOPWORDS.contains(&w)
 }
@@ -115,13 +197,15 @@ pub fn evaluate_claim(claim_id: &str, claim_text: &str, evidence_texts: &[String
     }
     let evidence_joined = evidence_texts.join(" ");
     let ewords = tokenize(&evidence_joined);
+    // Tier 2: containment is equivalence-class aware — a claim word is present
+    // if any member of its committed class appears in the evidence stream.
     let present: Vec<&String> = cwords
         .iter()
-        .filter(|w| ewords.contains(w))
+        .filter(|w| word_present(w, &ewords))
         .collect();
     let missing: Vec<&String> = cwords
         .iter()
-        .filter(|w| !ewords.contains(w))
+        .filter(|w| !word_present(w, &ewords))
         .collect();
     let total = cwords.len() as u64;
     let containment_milli = if total == 0 {
@@ -153,7 +237,12 @@ pub fn evaluate_claim(claim_id: &str, claim_text: &str, evidence_texts: &[String
     match (claim_cue_types.is_empty(), evidence_cue_types.is_empty()) {
         (false, true) => flags.push("negation_unsupported".to_string()),
         (true, false) => flags.push("negation_dropped".to_string()),
-        (false, false) if claim_cue_types != evidence_cue_types => {
+        // both sides negate: flag only when the claim carries a cue type the
+        // evidence does not. If the claim's cues are a subset of the
+        // evidence's, every claimed negation is evidenced — extra evidence
+        // negations are an omission question (compression judgement), not a
+        // mismatch, and flagging them would be noise.
+        (false, false) if !claim_cue_types.is_subset(&evidence_cue_types) => {
             flags.push("negation_cue_mismatch".to_string())
         }
         _ => {}
@@ -247,6 +336,8 @@ pub fn compute_verdict_map(
             "partial_threshold_milli": 400,
             "stopwords": STOPWORDS,
             "negation_cues": NEGATION_CUES,
+            "equivalence_version": EQUIVALENCE_VERSION,
+            "equivalence_classes": EQUIVALENCE_CLASSES,
         },
         "verdicts": verdicts,
         "claim_count": total,
@@ -448,6 +539,54 @@ mod tests {
         let mut map = compute_verdict_map("vm-1", "enc", "n", "cm", &claims, 42).unwrap();
         map["verdict_counts"]["supported"] = json!(99);
         assert!(verify_verdict_map(&map).is_err());
+    }
+
+    #[test]
+    fn tier2_bridges_first_person_speech_to_third_person_notes() {
+        // the exact demo case that scored 666/1000 before tier 2:
+        // "patient reports" in the note vs "i have been having" in speech
+        let v = evaluate_claim(
+            "c1",
+            "patient reports morning headaches for two weeks",
+            &["i have been having these headaches for about two weeks now doctor they are mostly in the morning behind my eyes".to_string()],
+        );
+        assert_eq!(v["containment_milli"], json!(1000));
+        assert_eq!(v["verdict"], json!("supported"));
+    }
+
+    #[test]
+    fn tier2_number_words_match_digits() {
+        let v = evaluate_claim(
+            "c1",
+            "ramipril increased to 10 milligrams",
+            &["we should increase the ramipril to ten mg".to_string()],
+        );
+        assert_eq!(v["containment_milli"], json!(1000));
+    }
+
+    #[test]
+    fn tier2_directionality_never_crosses() {
+        // an increase in the claim must not be satisfied by a decrease in evidence
+        let v = evaluate_claim(
+            "c1",
+            "ramipril increased to ten milligrams",
+            &["we should decrease the ramipril".to_string()],
+        );
+        let missing = v["missing_words"].as_array().unwrap();
+        assert!(missing.iter().any(|w| w == &json!("increased")));
+    }
+
+    #[test]
+    fn tier2_clinical_synonyms_expand() {
+        let v = evaluate_claim(
+            "c1",
+            "patient breathless on exertion",
+            &["i get shortness of breath when i climb the stairs".to_string()],
+        );
+        // patient and breathless both resolve through classes
+        let missing = v["missing_words"].as_array().unwrap();
+        assert!(!missing.iter().any(|w| w == &json!("patient")));
+        assert!(!missing.iter().any(|w| w == &json!("breathless")));
     }
 
     #[test]

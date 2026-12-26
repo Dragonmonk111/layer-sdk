@@ -22,6 +22,7 @@ mod moult;
 mod pack;
 mod patient;
 mod retrieve;
+mod semverify;
 mod speech_schema;
 mod version;
 
