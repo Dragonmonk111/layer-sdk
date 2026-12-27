@@ -19,6 +19,7 @@ mod concept;
 mod consultpack;
 mod audit;
 mod radcheck;
+mod pixverify;
 mod triage;
 mod copilot;
 mod encounter;
