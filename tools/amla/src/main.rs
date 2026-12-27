@@ -19,6 +19,7 @@ mod concept;
 mod consultpack;
 mod audit;
 mod radcheck;
+mod triage;
 mod copilot;
 mod encounter;
 mod events;
@@ -722,6 +723,40 @@ fn main() -> Result<()> {
                         b["reason"].as_str().unwrap_or("")
                     );
                 }
+            }
+        }
+        "triage" => {
+            // emergency triage verification: NEWS2 recompute + sepsis-window arithmetic
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let text = std::fs::read_to_string(&path)?;
+            let record: serde_json::Value = serde_json::from_str(&text)?;
+            let key = flag("--record").unwrap_or_else(|| "rec-001".to_string());
+            let v = triage::verify_triage(&key, &record, now_ns());
+            triage::verify_triage_verdict(&v, &record).map_err(anyhow::Error::msg)?;
+            println!(
+                "triage: bells={} sha256={}",
+                v["bell_count"],
+                v["verdict_sha256"].as_str().unwrap_or("")
+            );
+            for c in v["checks"].as_array().iter().flat_map(|a| a.iter()) {
+                println!("  [{}] {}", c["check"].as_str().unwrap_or(""), serde_json::to_string(c).unwrap_or_default());
+            }
+            for s in v["sepsis_six"].as_array().iter().flat_map(|a| a.iter()) {
+                println!(
+                    "  sepsis [{}]: {} ({}s of {}s)",
+                    s["intervention"].as_str().unwrap_or(""),
+                    s["verdict"].as_str().unwrap_or(""),
+                    s["elapsed_seconds"],
+                    s["window_seconds"]
+                );
+            }
+            for b in v["bells"].as_array().iter().flat_map(|a| a.iter()) {
+                println!(
+                    "  BELL [{}] {}: {}",
+                    b["severity"].as_str().unwrap_or(""),
+                    b["rule"].as_str().unwrap_or(""),
+                    b["reason"].as_str().unwrap_or("")
+                );
             }
         }
         _ => usage(),
