@@ -22,6 +22,8 @@ mod radcheck;
 mod pixverify;
 mod triage;
 mod copilot;
+mod edpack;
+mod edcopilot;
 mod encounter;
 mod events;
 mod index;
@@ -758,6 +760,85 @@ fn main() -> Result<()> {
                     b["rule"].as_str().unwrap_or(""),
                     b["reason"].as_str().unwrap_or("")
                 );
+            }
+        }
+        "edcopilot" => {
+            // streaming ED companion: JSONL events in nondecreasing ts order.
+            // Local policy packs are optional and committed into every snapshot.
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let text = std::fs::read_to_string(&path)?;
+            let mut events = Vec::new();
+            for (i, line) in text.lines().enumerate() {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                events.push(serde_json::from_str(line).map_err(|e| anyhow::anyhow!("event line {}: {}", i + 1, e))?);
+            }
+            let policy = match flag("--policy") {
+                Some(p) => serde_json::from_str(&std::fs::read_to_string(p)?)?,
+                None => edpack::default_policy(),
+            };
+            let encounter = flag("--encounter").unwrap_or_else(|| "ed-001".to_string());
+            let snapshots = edcopilot::replay_ed(&events, &policy).map_err(anyhow::Error::msg)?;
+            let audit = edcopilot::build_ed_audit(&encounter, &snapshots);
+            edcopilot::verify_ed_audit(&audit, &events, &policy).map_err(anyhow::Error::msg)?;
+            let show: Vec<&serde_json::Value> = if has("--final") {
+                snapshots.iter().rev().take(1).collect()
+            } else {
+                snapshots.iter().collect()
+            };
+            for s in show {
+                let presentations: Vec<&str> = s["state"]["presentations"]
+                    .as_object()
+                    .map(|m| m.keys().map(String::as_str).collect())
+                    .unwrap_or_default();
+                println!(
+                    "== event {} ts={} == presentations={:?} actions={} bells={}",
+                    s["event_count"],
+                    s["ts"],
+                    presentations,
+                    s["suggested_actions"].as_array().map(|a| a.len()).unwrap_or(0),
+                    s["bell_count"]
+                );
+                for score in s["scores"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!(
+                        "  score {}={} [{}] {}",
+                        score["score_id"].as_str().unwrap_or(""),
+                        score["computed"],
+                        score["band"].as_str().unwrap_or(""),
+                        score["verdict"].as_str().unwrap_or("")
+                    );
+                }
+                for action in s["suggested_actions"].as_array().iter().flat_map(|a| a.iter()).take(5) {
+                    println!(
+                        "  next [{}] {} / {}",
+                        action["criticality"].as_str().unwrap_or(""),
+                        action["protocol_id"].as_str().unwrap_or(""),
+                        action["item_id"].as_str().unwrap_or("")
+                    );
+                }
+                for b in s["bells"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!(
+                        "  BELL [{}] {}: {}",
+                        b["severity"].as_str().unwrap_or(""),
+                        b["rule"].as_str().unwrap_or(""),
+                        b["reason"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            if let Some(last) = snapshots.last() {
+                println!(
+                    "ED audit sha256={} events={} bells-total={} memory-a={}",
+                    audit["audit_sha256"].as_str().unwrap_or(""),
+                    last["event_count"],
+                    audit["bell_history"].as_array().map(|a| a.len()).unwrap_or(0),
+                    last["memory_a"]["event_head_sha256"].as_str().unwrap_or("")
+                );
+                if let Some(out) = flag("--out") {
+                    let path = format!("{}.json", out);
+                    std::fs::write(&path, serde_json::to_string_pretty(&audit)?)?;
+                    println!("ED audit written: {}", path);
+                }
             }
         }
         _ => usage(),
