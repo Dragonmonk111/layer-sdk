@@ -18,6 +18,7 @@ mod canon;
 mod concept;
 mod consultpack;
 mod audit;
+mod radcheck;
 mod copilot;
 mod encounter;
 mod events;
@@ -318,7 +319,7 @@ fn main() -> Result<()> {
                             .display()
                     );
                 }
-                _ => usage(),
+        _ => usage(),
             }
         }
         "moult" => {
@@ -643,6 +644,83 @@ fn main() -> Result<()> {
                         std::fs::write(&ev_path, serde_json::to_string_pretty(final_retrieval)?)?;
                         println!("evidence pack written: {}", ev_path);
                     }
+                }
+            }
+        }
+                "radcheck" => {
+            // radiology verification: single report (one file) or bundle
+            // (directory of files named <yyyymmdd>-<key>.txt)
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let meta = std::fs::metadata(&path)?;
+            if meta.is_dir() {
+                let mut entries: Vec<_> = std::fs::read_dir(&path)?.filter_map(|e| e.ok()).collect();
+                entries.sort_by_key(|e| e.file_name());
+                let mut owned: Vec<(String, String, String)> = Vec::new();
+                for e in entries {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    if !name.ends_with(".txt") {
+                        continue;
+                    }
+                    let stem = name.trim_end_matches(".txt");
+                    let (date, key) = match stem.split_once('-') {
+                        Some((d, k)) if d.len() == 8 => (format!("{}-{}-{}", &d[0..4], &d[4..6], &d[6..8]), k.to_string()),
+                        _ => ("0000-00-00".to_string(), stem.to_string()),
+                    };
+                    let text = std::fs::read_to_string(e.path())?;
+                    owned.push((date, key, text));
+                }
+                let br: Vec<radcheck::BundleReport> = owned
+                    .iter()
+                    .map(|(d, k, t)| radcheck::BundleReport { report_key: k, date_key: d, text: t })
+                    .collect();
+                let v = radcheck::verify_bundle("bundle-cli", &br, now_ns());
+                println!(
+                    "bundle: reports={} cross-findings={} bells={} sha256={}",
+                    v["report_count"],
+                    v["cross_document_findings"].as_array().map(|a| a.len()).unwrap_or(0),
+                    v["bell_count"],
+                    v["verdict_sha256"].as_str().unwrap_or("")
+                );
+                for f in v["cross_document_findings"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!("  [{}] {}", f["check"].as_str().unwrap_or(""), serde_json::to_string(f).unwrap_or_default());
+                }
+                for b in v["bells"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!(
+                        "  BELL [{}] {}: {}",
+                        b["severity"].as_str().unwrap_or(""),
+                        b["rule"].as_str().unwrap_or(""),
+                        b["reason"].as_str().unwrap_or("")
+                    );
+                }
+            } else {
+                let text = std::fs::read_to_string(&path)?;
+                let key = flag("--report").unwrap_or_else(|| "rep-001".to_string());
+                let v = radcheck::compute_rad_verdict("rv-001", &key, &text, now_ns());
+                radcheck::verify_rad_verdict(&v, &text).map_err(anyhow::Error::msg)?;
+                println!(
+                    "radcheck: nodules={} bells={} sha256={}",
+                    v["nodules_extracted"].as_array().map(|a| a.len()).unwrap_or(0),
+                    v["bell_count"],
+                    v["verdict_sha256"].as_str().unwrap_or("")
+                );
+                for c in v["guideline_concordance"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!(
+                        "  concordance [{}]: {}um nodule, {} risk — required {} months, stated {} — {}",
+                        c["guideline"].as_str().unwrap_or(""),
+                        c["nodule_size_um"].as_u64().unwrap_or(0),
+                        c["risk_class"].as_str().unwrap_or(""),
+                        c["required_window_months"],
+                        c["stated_followup_months"],
+                        c["verdict"].as_str().unwrap_or("")
+                    );
+                }
+                for b in v["bells"].as_array().iter().flat_map(|a| a.iter()) {
+                    println!(
+                        "  BELL [{}] {}: {}",
+                        b["severity"].as_str().unwrap_or(""),
+                        b["rule"].as_str().unwrap_or(""),
+                        b["reason"].as_str().unwrap_or("")
+                    );
                 }
             }
         }
