@@ -1,0 +1,11 @@
+services:
+  edge-demo:
+    build:
+      context: ..
+      dockerfile: edge-demo/Dockerfile
+    image: veridya/amla-edge-demo:local
+    network_mode: "none"
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - ./demo:/demo:ro
+      - ./out:/out:rw

@@ -1,0 +1,20 @@
+{"ts":0,"type":"narrative","text":"Central chest pain, worse on exertion and radiating to the left arm. No sweating or nausea. No tearing back pain or dissection history. No pleuritic pain, haemoptysis, calf swelling or previous DVT. Smoker with diabetes and family history."}
+{"ts":100,"type":"observation","age":60,"vitals":{"respiration_rate":18,"spo2":97,"on_oxygen":false,"systolic_bp":125,"diastolic_bp":75,"pulse":84,"acvpu":"alert","temperature_decideg":368}}
+{"ts":200,"type":"result","key":"ecg","text":"12 lead ECG completed"}
+{"ts":300,"type":"order","key":"troponin"}
+{"ts":400,"type":"narrative","text":"Cardiac assessment documented with cardiology; HEART score discussed."}
+{"ts":500,"type":"disposition","destination":"cardiology-ward"}
+{"ts":600,"type":"narrative","text":"Now also shortness of breath with fever and cough; pneumonia considered. No pleuritic pain or haemoptysis. Cardiac cause assessed."}
+{"ts":700,"type":"result","key":"cxr","text":"chest xray completed"}
+{"ts":1000,"type":"sepsis_flag"}
+{"ts":1060,"type":"intervention","key":"oxygen"}
+{"ts":1120,"type":"intervention","key":"blood_cultures"}
+{"ts":1200,"type":"intervention","key":"iv_fluids"}
+{"ts":1300,"type":"intervention","key":"lactate_check"}
+{"ts":1400,"type":"intervention","key":"urine_output_measurement"}
+{"ts":4700,"type":"intervention","key":"iv_antibiotics"}
+{"ts":4800,"type":"questionnaire","instrument":"phq9","items":[0,0,0,0,0,0,0,0,1]}
+{"ts":4900,"type":"intervention","key":"safety-assessment"}
+{"ts":4950,"type":"intervention","key":"environment-safety"}
+{"ts":5000,"type":"narrative","text":"Capacity documented. Safeguarding review completed. Crisis team and psychiatry review completed."}
+{"ts":5100,"type":"disposition","destination":"supported-inpatient-care"}
