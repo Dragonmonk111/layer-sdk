@@ -50,7 +50,7 @@ impl EdState {
         }
     }
 
-    fn note_presentations(&mut self, ts: u64) {
+    fn note_presentations(&mut self, ts: u64, policy: &Value) {
         let lower = self.narrative.to_lowercase();
         let mental_questionnaire = self.obs["questionnaires"]
             .as_object()
@@ -69,9 +69,17 @@ impl EdState {
         if self.sepsis_flag_ts.is_none() && (lower.contains("sepsis") || lower.contains("septic")) {
             self.sepsis_flag_ts = Some(ts);
         }
+        for net in policy["custom_safety_nets"].as_array().cloned().unwrap_or_default() {
+            let id = net["protocol_id"].as_str().unwrap_or("");
+            let owned_patterns = string_vec(&net["trigger_patterns"]);
+            let patterns: Vec<&str> = owned_patterns.iter().map(String::as_str).collect();
+            if !id.is_empty() && text_has(&lower, &patterns) && !self.presentation_ts.contains_key(id) {
+                self.presentation_ts.insert(id.into(), ts);
+            }
+        }
     }
 
-    fn apply(&mut self, event: &Value) -> Result<(), String> {
+    fn apply(&mut self, event: &Value, policy: &Value) -> Result<(), String> {
         let ts = event["ts"].as_u64().ok_or("event ts must be integer")?;
         if ts < self.ts {
             return Err("events must be in nondecreasing timestamp order".into());
@@ -131,7 +139,7 @@ impl EdState {
             }
             other => return Err(format!("unsupported ED event type: {}", other)),
         }
-        self.note_presentations(ts);
+        self.note_presentations(ts, policy);
         self.event_head = canon_sha256(&json!({
             "event": event,
             "previous_event_sha256": self.event_head,
@@ -169,6 +177,10 @@ pub fn ed_seed_corpus() -> Vec<(String, String)> {
 
 fn text_has(text: &str, patterns: &[&str]) -> bool {
     patterns.iter().any(|p| text.contains(p))
+}
+
+fn string_vec(value: &Value) -> Vec<String> {
+    value.as_array().cloned().unwrap_or_default().iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
 }
 
 fn task_done(state: &EdState, keys: &[&str]) -> Option<u64> {
@@ -236,6 +248,42 @@ fn mental_health_net(state: &EdState) -> Value {
     json!({"protocol_id": "mental-health-safety-net", "safety_signal": safety_signal, "phq9_item9_signal": phq9_signal, "items": items})
 }
 
+fn custom_net(state: &EdState, definition: &Value) -> Value {
+    let text = state.narrative.to_lowercase();
+    let id = definition["protocol_id"].as_str().unwrap_or("");
+    let items = definition["items"].as_array().cloned().unwrap_or_default().into_iter().map(|i| {
+        let kind = i["kind"].as_str().unwrap_or("");
+        let (addressed, evidence) = match kind {
+            "task" => {
+                let owned_keys = string_vec(&i["keys"]);
+                let keys: Vec<&str> = owned_keys.iter().map(String::as_str).collect();
+                let ts = task_done(state, &keys);
+                (ts.is_some(), json!(ts))
+            }
+            "narrative" => {
+                let owned_patterns = string_vec(&i["patterns"]);
+                let patterns: Vec<&str> = owned_patterns.iter().map(String::as_str).collect();
+                (text_has(&text, &patterns), json!("narrative"))
+            }
+            "observation" => {
+                let key = i["key"].as_str().unwrap_or("");
+                let value = match key {
+                    "age" | "urea_tenths_mmol" | "new_confusion" => state.obs.get(key).cloned(),
+                    "gcs_total" => edpack::compute_gcs(&state.obs).map(|v| json!(v)),
+                    _ => state.obs["vitals"].get(key).cloned(),
+                };
+                (value.is_some(), json!(value))
+            }
+            _ => (false, json!("invalid-kind")),
+        };
+        let mut out = item(i["item_id"].as_str().unwrap_or(""), i["criticality"].as_str().unwrap_or("important"), addressed, evidence);
+        out["kind"] = i["kind"].clone();
+        out["window_seconds"] = i["window_seconds"].clone();
+        out
+    }).collect::<Vec<_>>();
+    json!({"protocol_id": id, "triggered_ts": state.presentation_ts.get(id), "items": items})
+}
+
 fn net_outstanding(net: &Value) -> Vec<Value> {
     net["items"].as_array().cloned().unwrap_or_default().into_iter()
         .filter(|i| i["addressed"] != json!(true))
@@ -279,6 +327,14 @@ fn compute_bells(
     }
     for net in nets {
         let pid = net["protocol_id"].as_str().unwrap_or("");
+        let triggered = net["triggered_ts"].as_u64();
+        for i in net["items"].as_array().cloned().unwrap_or_default() {
+            if let (Some(start), Some(window)) = (triggered, i["window_seconds"].as_u64()) {
+                if i["addressed"] != json!(true) && state.ts.saturating_sub(start) > window {
+                    bell("local_protocol_window_exceeded", "critical", format!("{} / {} not documented within {} seconds", pid, i["item_id"], window), &mut seq, &mut bells);
+                }
+            }
+        }
         if pid == "chest-pain-safety-net" {
             let start = state.presentation_ts.get("chest-pain").copied().unwrap_or(state.ts);
             if task_done(state, &["ecg", "12-lead-ecg"]).is_none() && state.ts.saturating_sub(start) > edpack::ecg_window_seconds(policy) {
@@ -328,6 +384,12 @@ fn snapshot(state: &EdState, policy: &Value, previous_snapshot: &str, corpus: &[
     ] {
         if state.presentation_ts.contains_key(presentation) && edpack::protocol_enabled(policy, net["protocol_id"].as_str().unwrap_or("")) {
             nets.push(net);
+        }
+    }
+    for definition in policy["custom_safety_nets"].as_array().cloned().unwrap_or_default() {
+        let id = definition["protocol_id"].as_str().unwrap_or("");
+        if state.presentation_ts.contains_key(id) && edpack::protocol_enabled(policy, id) {
+            nets.push(custom_net(state, &definition));
         }
     }
     let clocks = sepsis_clocks(state, policy);
@@ -385,12 +447,15 @@ fn snapshot(state: &EdState, policy: &Value, previous_snapshot: &str, corpus: &[
 /// Replay an ED event stream and produce the full Memory C chain.
 pub fn replay_ed(events: &[Value], policy: &Value) -> Result<Vec<Value>, String> {
     edpack::validate_policy(policy)?;
-    let corpus = ed_seed_corpus();
+    let mut corpus = ed_seed_corpus();
+    for doc in policy["evidence_documents"].as_array().cloned().unwrap_or_default() {
+        corpus.push((doc["doc_id"].as_str().unwrap_or("").to_string(), doc["content"].as_str().unwrap_or("").to_string()));
+    }
     let mut state = EdState::new();
     let mut snapshots = Vec::new();
     let mut previous = "GENESIS".to_string();
     for event in events {
-        state.apply(event)?;
+        state.apply(event, policy)?;
         let snap = snapshot(&state, policy, &previous, &corpus);
         previous = snap["snapshot_sha256"].as_str().unwrap_or("").to_string();
         snapshots.push(snap);
@@ -537,6 +602,38 @@ mod tests {
         let mut bad_events = events.clone();
         bad_events[0]["text"] = json!("No chest pain at all");
         assert!(verify_ed_audit(&audit, &bad_events, &policy).is_err());
+    }
+
+    #[test]
+    fn local_safety_net_pack_triggers_times_and_closes() {
+        let mut p = edpack::default_policy();
+        p["policy_id"] = json!("local-abdominal-site");
+        p["custom_safety_nets"] = json!([{
+            "protocol_id": "abdominal-pain-local",
+            "trigger_patterns": ["abdominal pain"],
+            "items": [
+                {"item_id": "ct-abdomen", "criticality": "red_flag", "kind": "task", "keys": ["ct-abdomen"], "window_seconds": 600},
+                {"item_id": "aaa-screen", "criticality": "red_flag", "kind": "narrative", "patterns": ["aaa", "aneurysm"]}
+            ]
+        }]);
+        p["evidence_documents"] = json!([{"doc_id": "local-abdominal-guideline.md", "content": "abdominal pain aneurysm ct abdomen local validated draft"}]);
+        edpack::validate_policy(&p).unwrap();
+        let events = vec![
+            json!({"ts": 0, "type": "narrative", "text": "Severe abdominal pain since this morning."}),
+            json!({"ts": 700, "type": "response"}),
+        ];
+        let snaps = replay_ed(&events, &p).unwrap();
+        let last = snaps.last().unwrap();
+        assert!(last["suggested_actions"].as_array().unwrap().iter().any(|a| a["item_id"] == json!("ct-abdomen")));
+        assert!(last["bells"].as_array().unwrap().iter().any(|b| b["rule"] == json!("local_protocol_window_exceeded")));
+        let mut closed = events.clone();
+        closed.push(json!({"ts": 800, "type": "result", "key": "ct-abdomen"}));
+        closed.push(json!({"ts": 900, "type": "narrative", "text": "AAA considered and excluded; no aneurysm."}));
+        let done = replay_ed(&closed, &p).unwrap();
+        assert!(!done.last().unwrap()["bells"].as_array().unwrap().iter().any(|b| b["rule"] == json!("local_protocol_window_exceeded")));
+        assert_eq!(done.last().unwrap()["suggested_actions"].as_array().unwrap().len(), 0);
+        let audit = build_ed_audit("local-ed", &done);
+        verify_ed_audit(&audit, &closed, &p).unwrap();
     }
 
     #[test]

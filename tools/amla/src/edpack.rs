@@ -24,6 +24,8 @@ pub fn default_policy() -> Value {
         "ecg_window_seconds": 600,
         "disabled_protocols": [],
         "custom_scores": [],
+        "custom_safety_nets": [],
+        "evidence_documents": [],
         "clinical_content_status": "draft-reference-requires-local-clinical-validation"
     })
 }
@@ -75,6 +77,58 @@ pub fn validate_policy(policy: &Value) -> Result<(), String> {
                     return Err("numeric band needs min or max".into());
                 }
             }
+        }
+    }
+    let mut net_ids = std::collections::BTreeSet::new();
+    for net in policy["custom_safety_nets"].as_array().cloned().unwrap_or_default() {
+        let id = net["protocol_id"].as_str().ok_or("custom safety-net protocol_id required")?;
+        if id.is_empty() || !net_ids.insert(id.to_string()) {
+            return Err("custom safety-net ids must be unique and non-empty".into());
+        }
+        let triggers = net["trigger_patterns"].as_array().ok_or("safety-net trigger_patterns must be array")?;
+        if triggers.is_empty() || triggers.iter().any(|p| p.as_str().unwrap_or("").is_empty()) {
+            return Err("safety-net trigger_patterns must be non-empty strings".into());
+        }
+        let items = net["items"].as_array().ok_or("safety-net items must be array")?;
+        if items.is_empty() {
+            return Err("safety-net must contain items".into());
+        }
+        for item in items {
+            if item["item_id"].as_str().unwrap_or("").is_empty() {
+                return Err("safety-net item_id required".into());
+            }
+            if !matches!(item["criticality"].as_str(), Some("red_flag") | Some("important")) {
+                return Err("safety-net criticality must be red_flag or important".into());
+            }
+            match item["kind"].as_str() {
+                Some("task") => {
+                    if item["keys"].as_array().map(|k| k.is_empty()).unwrap_or(true) {
+                        return Err("task item requires keys".into());
+                    }
+                }
+                Some("narrative") => {
+                    if item["patterns"].as_array().map(|p| p.is_empty()).unwrap_or(true) {
+                        return Err("narrative item requires patterns".into());
+                    }
+                }
+                Some("observation") => {
+                    if item["key"].as_str().unwrap_or("").is_empty() {
+                        return Err("observation item requires key".into());
+                    }
+                }
+                _ => return Err("safety-net item kind must be task, narrative or observation".into()),
+            }
+            if item.get("window_seconds").is_some() {
+                let w = item["window_seconds"].as_u64().ok_or("window_seconds must be integer")?;
+                if w == 0 || w > 86400 {
+                    return Err("safety-net window outside bounds".into());
+                }
+            }
+        }
+    }
+    for doc in policy["evidence_documents"].as_array().cloned().unwrap_or_default() {
+        if doc["doc_id"].as_str().unwrap_or("").is_empty() || doc["content"].as_str().unwrap_or("").is_empty() {
+            return Err("evidence documents require doc_id and content".into());
         }
     }
     Ok(())
