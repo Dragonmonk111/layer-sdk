@@ -37,6 +37,11 @@ docker compose run --rm --entrypoint amla edge-demo \
   edcopilot /demo/ed-stream.jsonl --encounter local-ed --final --out /out/ed-audit
 ```
 
+
+## Backup and restore verification
+
+The package now includes an `age`-encrypted backup harness plus the full 3-2-1-1-0 deployment policy in `BACKUP.md`. RAID is availability, not backup. The backup command refuses same-filesystem destinations by default and signs the complete plaintext archive with the device's Ed25519 key before encryption; the restore command decrypts into an empty directory, verifies that signature against an independently supplied public key before extraction, and checks every restored file against the SHA-256 manifest. See `BACKUP.md` for key handling, retention classes, RPO/RTO measurement and test commands.
+
 ## Scope
 
 This is a reproducible verification harness, not a managed clinical product. It does not include production EHR adapters, a light client, device identity, secure fleet updates, retention management, high availability or an SLA. Those belong to the next engineering phase. N100 performance and storage behaviour must be measured on the target device rather than assumed.

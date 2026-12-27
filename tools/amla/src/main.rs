@@ -26,6 +26,7 @@ mod edpack;
 mod edcopilot;
 mod encounter;
 mod events;
+mod filecert;
 mod index;
 mod liveness;
 mod moult;
@@ -65,6 +66,9 @@ fn usage() -> ! {
     eprintln!("  amla pack <case.json> [--key agent.key] [--out packs/]");
     eprintln!("  amla all [--key agent.key] [--out alex-out/]");
     eprintln!("  amla verify-pack <pack.json>");
+    eprintln!("  amla sign-file <file> --key key.hex --out signature.json");
+    eprintln!("  amla verify-file <file> --sig signature.json --pubkey hex");
+    eprintln!("  amla pubkey --key key.hex");
     eprintln!("  amla calibrate [--responses responses.jsonl] [--packs packs/] [--window N] [--out reports/]");
     eprintln!("  amla thresholds show|propose [--rules rules.json] [--report report.json] [--rationale text]");
     eprintln!("  amla moult <bundle.json|pack.json> [--refs id1,id2] [--contract <addr>]");
@@ -226,6 +230,33 @@ fn main() -> Result<()> {
                 &pack["pack_hash"].as_str().unwrap()[..16],
                 pack["completeness"]["verdict"].as_str().unwrap()
             );
+        }
+        "sign-file" => {
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let key_path = flag("--key").unwrap_or_else(|| usage());
+            let out = flag("--out").unwrap_or_else(|| format!("{}.sig.json", path));
+            let key = canon::load_signing_key(&key_path)?;
+            let cert = filecert::write_file_signature(&path, &key, &out)?;
+            println!(
+                "file signature written: {} sha256={} pubkey={}...",
+                out,
+                cert["file_sha256"].as_str().unwrap_or(""),
+                &cert["public_key"].as_str().unwrap_or("")[..16]
+            );
+        }
+        "verify-file" => {
+            let path = args.get(1).cloned().unwrap_or_else(|| usage());
+            let sig = flag("--sig").unwrap_or_else(|| usage());
+            let pubkey = flag("--pubkey").unwrap_or_else(|| usage());
+            if let Err(e) = filecert::verify_file_signature(&path, &sig, &pubkey) {
+                eprintln!("FILE VERIFY FAIL: {e}");
+                std::process::exit(1);
+            }
+            println!("FILE VERIFY PASS — signature and digest match trusted key");
+        }
+        "pubkey" => {
+            let key_path = flag("--key").unwrap_or_else(|| usage());
+            println!("{}", filecert::pubkey_from_key_path(&key_path)?);
         }
         "calibrate" => {
             let home = corpus_home();

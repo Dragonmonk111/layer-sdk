@@ -9,3 +9,6 @@ services:
     volumes:
       - ./demo:/demo:ro
       - ./out:/out:rw
+      - ./backup:/backup:rw
+      - ./keys:/keys:rw
+      - ./restore:/restore:rw

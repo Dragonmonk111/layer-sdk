@@ -1,2 +1,8 @@
 out/*
 !out/.gitkeep
+backup/*
+!backup/.gitkeep
+keys/*
+!keys/.gitkeep
+restore/*
+!restore/.gitkeep
