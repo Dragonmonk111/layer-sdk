@@ -1,8 +1,8 @@
-//! copilot.rs â€” the streaming consultation companion.
+//! copilot.rs — the streaming consultation companion.
 //!
 //! The closed loop: as a consultation unfolds, this engine consumes committed
 //! transcript segments incrementally and continuously produces the evolving
-//! clinical verdict â€” what the picture is, which protocols are triggered,
+//! clinical verdict — what the picture is, which protocols are triggered,
 //! which safety-critical questions remain unasked, and when the bells ring.
 //! The GP never queries; the system pushes at decision points.
 //!
@@ -12,18 +12,18 @@
 //!   enrichment, when bound, is a separate attested layer ABOVE this floor.
 //! - The checklists are the questions, and the questions come from guideline
 //!   knowledge (SNNOOP10-derived headache red flags, cardiac chest-pain
-//!   assessment) â€” not from improvisation. CLINICAL CONTENT IS v001-DRAFT:
+//!   assessment) — not from improvisation. CLINICAL CONTENT IS v001-DRAFT:
 //!   correct standard-of-care knowledge, but requiring formal clinical
 //!   validation before any real deployment.
 //! - Every verdict is committed evidence. Afterwards it is reconstructable:
 //!   what the system saw, what it suggested, whether the clinician asked,
-//!   whether the bell rang. The loop is accountable in BOTH directions â€”
+//!   whether the bell rang. The loop is accountable in BOTH directions —
 //!   a bell overridden is committed; a bell that FAILED to ring is equally
 //!   committed. Silence, here as everywhere in this architecture, is evidence.
 //! - "Addressed" means asked AND answered, in either direction: a negated
 //!   symptom ("no chest pain") closes that item as much as a positive one.
 //!   Unaddressed red-flag items at the moment plan actions appear is the
-//!   dangerous configuration â€” that is what the bells exist to catch.
+//!   dangerous configuration — that is what the bells exist to catch.
 
 use serde_json::{json, Value};
 
@@ -34,7 +34,7 @@ pub const BELL_RULES_VERSION: &str = "cb-v001";
 
 /// One red-flag/checklist item. Detection is deliberately dual-channel:
 /// concept canonical ids (from concept.rs extraction) OR raw-text patterns
-/// over the cumulative transcript. Belt and braces â€” extraction gaps must
+/// over the cumulative transcript. Belt and braces — extraction gaps must
 /// not silently blind the safety layer.
 #[derive(Clone)]
 pub struct ChecklistItem {
@@ -147,7 +147,7 @@ pub fn protocols() -> Vec<Protocol> {
                 },
                 ChecklistItem {
                     item_id: "cardiac-risk-factors",
-                    ask_text: "Risk factors â€” smoking, diabetes, cholesterol, family history?",
+                    ask_text: "Risk factors — smoking, diabetes, cholesterol, family history?",
                     criticality: "important",
                     detect_concepts: &[],
                     detect_patterns: &["smok", "diabetes", "cholesterol", "family history"],
@@ -178,7 +178,7 @@ pub fn protocols() -> Vec<Protocol> {
     ]
 }
 
-/// The bell rules â€” the deterministic alarm ladder over consultation state.
+/// The bell rules — the deterministic alarm ladder over consultation state.
 /// Each rule is a named, versioned, committed computation. Rules fire on the
 /// CONJUNCTION of findings, not single tokens.
 pub const BELL_RULES: &[(&str, &str, &str)] = &[
@@ -196,7 +196,7 @@ pub const BELL_RULES: &[(&str, &str, &str)] = &[
     (
         "exertional_chest_pain",
         "critical",
-        "exertional chest pain pattern â€” cardiac assessment mandatory",
+        "exertional chest pain pattern — cardiac assessment mandatory",
     ),
     (
         "ace_titration_without_monitoring",
@@ -294,7 +294,7 @@ fn text_matches(text: &str, patterns: &[&str]) -> bool {
 
 /// Positive-mention detection with windowed negation: a pattern occurrence
 /// counts as positive only if no negation cue appears within +/- 40 chars.
-/// Crude compared to true semantic parsing â€” documented v1 heuristic â€” but
+/// Crude compared to true semantic parsing — documented v1 heuristic — but
 /// far more honest than fixed-phrase guards: "worse in the morning. no not
 /// really" is correctly read as negated, while a distant unrelated "no" does
 /// not suppress a genuine positive.
@@ -322,7 +322,7 @@ fn pattern_positive(text: &str, patterns: &[&str]) -> bool {
 }
 
 /// Which concept canonical ids are present in the extraction (positive or
-/// negated â€” both count as the topic having been addressed).
+/// negated — both count as the topic having been addressed).
 fn concept_canonicals(concepts: &[Value]) -> Vec<String> {
     concepts
         .iter()
@@ -404,7 +404,7 @@ fn eval_bells(protocol_evals: &[Value], text: &str, canonicals: &[String], has_p
 
         // red-flag pattern present: a red-flag item is addressed AND POSITIVE
         // (we approximate: the trigger symptom plus any red-flag topic appearing
-        // positively in the text â€” negation handling is upstream in extraction;
+        // positively in the text — negation handling is upstream in extraction;
         // here a positive red-flag mention is the dangerous signal)
         if pid == "headache-red-flags" {
             // note: deliberately NOT bare "morning" — "good morning" is a
@@ -417,7 +417,7 @@ fn eval_bells(protocol_evals: &[Value], text: &str, canonicals: &[String], has_p
                 push_bell(
                     "red_flag_pattern_present",
                     "critical",
-                    "morning/retro-orbital headache pattern â€” raised-ICP red-flag territory; exclusion required before reassurance".to_string(),
+                    "morning/retro-orbital headache pattern — raised-ICP red-flag territory; exclusion required before reassurance".to_string(),
                     &mut bells,
                 );
             }
@@ -429,7 +429,7 @@ fn eval_bells(protocol_evals: &[Value], text: &str, canonicals: &[String], has_p
                 push_bell(
                     "exertional_chest_pain",
                     "critical",
-                    "exertional chest pain pattern â€” cardiac assessment mandatory before any non-urgent disposition".to_string(),
+                    "exertional chest pain pattern — cardiac assessment mandatory before any non-urgent disposition".to_string(),
                     &mut bells,
                 );
             }
@@ -449,7 +449,7 @@ fn eval_bells(protocol_evals: &[Value], text: &str, canonicals: &[String], has_p
             }
         }
 
-        // plan actions present while red flags unasked â€” the dangerous configuration
+        // plan actions present while red flags unasked — the dangerous configuration
         if has_plan_actions && outstanding > 0 {
             push_bell(
                 "plan_without_exclusion",
@@ -477,10 +477,10 @@ fn eval_bells(protocol_evals: &[Value], text: &str, canonicals: &[String], has_p
 
 /// Compute the consultation verdict for the cumulative state.
 ///
-/// `concepts` â€” output of concept::extract_concepts over the cumulative text
+/// `concepts` — output of concept::extract_concepts over the cumulative text
 /// (passed in rather than called, so this module stays independent of the
 /// extraction implementation while it stabilises).
-/// `cumulative_text` â€” the full transcript text so far.
+/// `cumulative_text` — the full transcript text so far.
 pub fn compute_verdict(
     verdict_id: &str,
     encounter_key: &str,
@@ -508,7 +508,7 @@ pub fn compute_verdict(
 
     let bells = eval_bells(&protocol_evals, cumulative_text, &canonicals, has_plan_actions);
 
-    // suggested questions: unaddressed items, red flags first â€” the
+    // suggested questions: unaddressed items, red flags first — the
     // what-to-ask-next surface, anchored to guideline checklists
     let mut suggestions: Vec<(u8, Value)> = Vec::new();
     for pe in &protocol_evals {
@@ -678,7 +678,7 @@ mod tests {
             .iter()
             .find(|p| p["protocol_id"] == json!("headache-red-flags"))
             .expect("headache protocol must trigger");
-        // visual changes asked (visual/nausea mentioned) â€” fever, neck stiffness not
+        // visual changes asked (visual/nausea mentioned) — fever, neck stiffness not
         assert!(hp["outstanding_red_flags"].as_u64().unwrap() > 0);
         // suggestions exist and red flags come first
         let sq = v["suggested_questions"].as_array().unwrap();
