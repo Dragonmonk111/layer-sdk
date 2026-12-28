@@ -27,7 +27,7 @@ pub mod verify;
 
 pub use error::{Error, Result};
 pub use params::{Mayo1, Mayo2, Mayo3, Mayo5, ParameterSet};
-pub use verify::verify;
+pub use verify::{ExpandedPublicKey, verify, verify_expanded};
 
 #[cfg(test)]
 mod tests {
@@ -39,6 +39,56 @@ mod tests {
         let sig = [0u8; Mayo2::SIG_BYTES];
         let pk = [0u8; Mayo2::PK_BYTES];
         assert!(!verify::<Mayo2>(msg, &sig, &pk).unwrap());
+    }
+
+    /// `verify_expanded` must return bit-identical verdicts to `verify` for
+    /// every input, valid or not — the expansion is a performance
+    /// representation, never a semantic one. The pipeline executes fully on
+    /// garbage inputs, so deterministic pseudo-random key/message/signature
+    /// spreads exercise the real arithmetic on both paths.
+    #[test]
+    fn test_expanded_verdicts_match_compact_verdicts() {
+        fn spread<P: ParameterSet>(variant: u8) {
+            // xorshift32 — deterministic, no rng dependency
+            let mut state = 0x9e3779b9u32 ^ variant as u32;
+            let mut next = move || {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                state as u8
+            };
+            let pk: alloc::vec::Vec<u8> = (0..P::PK_BYTES).map(|_| next()).collect();
+            let sig: alloc::vec::Vec<u8> = (0..P::SIG_BYTES).map(|_| next()).collect();
+            let msg: alloc::vec::Vec<u8> = (0..97).map(|_| next()).collect();
+
+            let epk = ExpandedPublicKey::expand::<P>(&pk).unwrap();
+            for probe in 0..4u8 {
+                let msg_probe = if probe == 0 { msg.clone() } else { [&msg[..], &[probe]].concat() };
+                let a = verify::<P>(&msg_probe, &sig, &pk).unwrap();
+                let b = verify_expanded::<P>(&msg_probe, &sig, &epk).unwrap();
+                assert_eq!(a, b, "{}: verdict mismatch variant {} probe {}", P::NAME, variant, probe);
+            }
+        }
+        for variant in 0..3u8 {
+            spread::<Mayo1>(variant);
+            spread::<Mayo2>(variant);
+            spread::<Mayo3>(variant);
+            spread::<Mayo5>(variant);
+        }
+    }
+
+    /// Wrong-length inputs must error identically on both paths — the
+    /// expanded path still validates the signature length.
+    #[test]
+    fn test_expanded_length_errors_match() {
+        let pk = alloc::vec![0u8; Mayo2::PK_BYTES];
+        let epk = ExpandedPublicKey::expand::<Mayo2>(&pk).unwrap();
+        let short_sig = [0u8; 8];
+        let msg = b"len";
+        assert!(verify::<Mayo2>(msg, &short_sig, &pk).is_err());
+        assert!(verify_expanded::<Mayo2>(msg, &short_sig, &epk).is_err());
+        // Wrong compact-key length errors at expansion time, not verify time
+        assert!(ExpandedPublicKey::expand::<Mayo2>(&pk[..16]).is_err());
     }
 
     /// Cross-check harness against the reference C implementation
@@ -79,6 +129,30 @@ mod tests {
                 assert!(
                     !verify::<$p>(bad_msg, sig.as_ref(), pk.as_ref()).unwrap(),
                     "{}: pure-Rust verifier accepted tampered msg",
+                    <$p as ParameterSet>::NAME
+                );
+
+                // Expanded-key path: bit-identical verdicts on a real signature
+                let epk = ExpandedPublicKey::expand::<$p>(pk.as_ref()).unwrap();
+                assert!(
+                    verify_expanded::<$p>(msg, sig.as_ref(), &epk).unwrap(),
+                    "{}: expanded verifier rejected valid sig",
+                    <$p as ParameterSet>::NAME
+                );
+                assert!(
+                    !verify_expanded::<$p>(bad_msg, sig.as_ref(), &epk).unwrap(),
+                    "{}: expanded verifier accepted tampered msg",
+                    <$p as ParameterSet>::NAME
+                );
+                // Expanded wrong-key must reject (key binding, not just shape)
+                let mut other_seed = [7u8; 32];
+                other_seed[0] ^= 1;
+                let mut other_rng = ChaCha20Rng::from_seed(other_seed);
+                let (pk2, _sk2) = sriracha_mayo::SecretKey::<$c>::random(&mut other_rng).unwrap();
+                let epk2 = ExpandedPublicKey::expand::<$p>(pk2.as_ref()).unwrap();
+                assert!(
+                    !verify_expanded::<$p>(msg, sig.as_ref(), &epk2).unwrap(),
+                    "{}: expanded verifier accepted sig under wrong key",
                     <$p as ParameterSet>::NAME
                 );
             }

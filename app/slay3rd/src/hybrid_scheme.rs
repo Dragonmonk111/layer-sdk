@@ -48,7 +48,7 @@ use commonware_cryptography::certificate::{
 use commonware_cryptography::{ed25519, Digest};
 use commonware_parallel::Strategy;
 use commonware_utils::{ordered::Set, Faults, Participant};
-use junoclaw_mayo_verify::{Mayo2, ParameterSet};
+use junoclaw_mayo_verify::{ExpandedPublicKey, Mayo2, ParameterSet, verify_expanded};
 use rand_core::CryptoRngCore;
 
 /// The concrete classical scheme the hybrid scheme wraps.
@@ -85,15 +85,40 @@ fn namespaced_message<D: Digest>(namespace: &SchemeNamespace, subject: &SimplexS
 }
 
 /// Signs `msg` with MAYO2 using `sriracha-mayo` (Unix-only C-backed signing).
-/// The secret key is re-expanded from seed per call: `sriracha_mayo::SecretKey`
-/// holds C allocations and is not `Send`/`Sync`, so it cannot be stored in the
-/// scheme (which must be `Send + Sync` for the consensus actors).
+///
+/// `sriracha_mayo::SecretKey` holds C allocations and is not `Send`/`Sync`,
+/// so it cannot be stored in the scheme (which must be `Send + Sync` for the
+/// consensus actors). It is instead cached in thread-local storage keyed by
+/// seed: seed→key expansion runs at most once per OS thread per seed instead
+/// of once per signature. Async tasks may migrate between worker threads, in
+/// which case the destination thread expands once more — bounded by the
+/// worker count, never by the view count. The map is capped (devnet runs
+/// several validators in one process); overflow clears it, costing one
+/// re-expansion per seed — correctness is unaffected.
+#[cfg(unix)]
+thread_local! {
+    static MAYO_SK_TLS: std::cell::RefCell<
+        std::collections::HashMap<Vec<u8>, sriracha_mayo::SecretKey<sriracha_mayo::Mayo2>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 #[cfg(unix)]
 fn sign_mayo(seed: &[u8], msg: &[u8]) -> Option<[u8; MAYO_SIG_BYTES]> {
-    let (_pk, sk) = sriracha_mayo::SecretKey::<sriracha_mayo::Mayo2>::from_seed(seed).ok()?;
-    let sig = sk.sign(msg).ok()?;
-    let bytes: &[u8] = sig.as_ref();
-    bytes.try_into().ok()
+    MAYO_SK_TLS.with(|cell| -> Option<[u8; MAYO_SIG_BYTES]> {
+        let mut map = cell.borrow_mut();
+        if !map.contains_key(seed) {
+            if map.len() >= 16 {
+                map.clear();
+            }
+            let (_pk, sk) =
+                sriracha_mayo::SecretKey::<sriracha_mayo::Mayo2>::from_seed(seed).ok()?;
+            map.insert(seed.to_vec(), sk);
+        }
+        let sk = map.get(seed)?;
+        let sig = sk.sign(msg).ok()?;
+        let bytes: &[u8] = sig.as_ref();
+        bytes.try_into().ok()
+    })
 }
 
 /// MAYO signing is unavailable on non-Unix hosts (see module docs).
@@ -104,10 +129,59 @@ fn sign_mayo(_seed: &[u8], _msg: &[u8]) -> Option<[u8; MAYO_SIG_BYTES]> {
     None
 }
 
-/// Verifies a MAYO2 signature via the pure-Rust `junoclaw-mayo-verify` crate —
-/// works on every platform.
-fn mayo_verify(msg: &[u8], sig: &[u8], pk: &[u8]) -> bool {
-    junoclaw_mayo_verify::verify::<Mayo2>(msg, sig, pk).unwrap_or(false)
+/// Cap on cached verification verdicts — covers ~20 minutes of views at
+/// sustained fast cadence (each view adds at most one entry per signer).
+const VERDICT_CACHE_CAP: usize = 16384;
+
+/// FIFO-bounded memo of MAYO verification verdicts, keyed by the EXACT
+/// (signer index, namespaced message, signature bytes) tuple — no hashing
+/// of the key itself, so correctness never rests on collision resistance:
+/// equal keys are byte-identical inputs, and MAYO verification is a pure
+/// function of those inputs, making a cached verdict trivially identical to
+/// recomputation.
+///
+/// Both positive and negative verdicts are cached (both are deterministic).
+/// Eviction is correctness-neutral — it costs one recomputation. Worst-case
+/// memory is bounded (cap × ~350 B). An attacker flooding invalid signatures
+/// can churn the cache, but the degradation is graceful: verification falls
+/// back to raw cost, never to a wrong answer.
+///
+/// Lifetime: one cache per `HybridScheme` instance, and an instance's MAYO
+/// key set is immutable — so cached verdicts can never outlive the epoch
+/// keys they were computed against. A generation transition constructs a new
+/// scheme (the key fields are immutable), which starts with an empty cache.
+struct VerdictCache {
+    cap: usize,
+    verdicts: HashMap<(usize, Vec<u8>, [u8; MAYO_SIG_BYTES]), bool>,
+    order: VecDeque<(usize, Vec<u8>, [u8; MAYO_SIG_BYTES])>,
+}
+
+impl VerdictCache {
+    fn new(cap: usize) -> Self {
+        Self {
+            cap,
+            verdicts: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&self, signer: usize, msg: &[u8], sig: &[u8; MAYO_SIG_BYTES]) -> Option<bool> {
+        self.verdicts.get(&(signer, msg.to_vec(), *sig)).copied()
+    }
+
+    fn insert(&mut self, signer: usize, msg: &[u8], sig: &[u8; MAYO_SIG_BYTES], verdict: bool) {
+        let key = (signer, msg.to_vec(), *sig);
+        if self.verdicts.contains_key(&key) {
+            return;
+        }
+        self.verdicts.insert(key.clone(), verdict);
+        self.order.push_back(key);
+        while self.order.len() > self.cap {
+            if let Some(old) = self.order.pop_front() {
+                self.verdicts.remove(&old);
+            }
+        }
+    }
 }
 
 /// Per-vote hybrid signature: classical BLS partial + MAYO2 signature,
@@ -400,6 +474,17 @@ pub struct HybridScheme {
     ///
     /// Shared across clones via `Arc` — all clones must hit one cache.
     sig_cache: Arc<Mutex<SigCache>>,
+    /// Per-epoch pre-expanded MAYO public keys, indexed by participant index
+    /// exactly like `mayo_pks`. Expansion dominates raw verification cost
+    /// (~100 KB AES keystream + limb unpacking per verify); the keys are
+    /// static for the scheme's lifetime, so they are expanded once at
+    /// construction. Arc-shared across clones (~200 KB per key — copying per
+    /// clone would be quadratic waste).
+    expanded_pks: Arc<Vec<ExpandedPublicKey>>,
+    /// Cached verification verdicts — see `VerdictCache` docs. Shared across
+    /// clones so a vote verified by one consensus actor is not re-verified
+    /// when the same signature arrives inside the assembled certificate.
+    verdict_cache: Arc<Mutex<VerdictCache>>,
 }
 
 impl HybridScheme {
@@ -428,6 +513,14 @@ impl HybridScheme {
         if pq_quorum == 0 || pq_quorum > n {
             return None;
         }
+        // Pre-expand every epoch key once. Lengths were validated above and
+        // expansion failure is impossible for correct lengths, but a failure
+        // here must refuse construction rather than panic — a validator that
+        // cannot verify must not start half-verifying.
+        let mut expanded = Vec::with_capacity(mayo_pks.len());
+        for pk in &mayo_pks {
+            expanded.push(ExpandedPublicKey::expand::<Mayo2>(pk).ok()?);
+        }
         Some(Self {
             inner,
             namespace: SchemeNamespace::new(base_namespace),
@@ -435,7 +528,31 @@ impl HybridScheme {
             mayo_seed,
             pq_quorum,
             sig_cache: Arc::new(Mutex::new(SigCache::new(SIG_CACHE_CAP))),
+            expanded_pks: Arc::new(expanded),
+            verdict_cache: Arc::new(Mutex::new(VerdictCache::new(VERDICT_CACHE_CAP))),
         })
+    }
+
+    /// MAYO verification with per-epoch expanded keys and verdict caching.
+    /// Verifies the exact (signer, message, signature) triple: the verdict is
+    /// a pure function of these bytes, so a cache hit is trivially identical
+    /// to recomputation. The lock is never held across the verification —
+    /// a rare duplicated computation under raciness is deterministic and
+    /// benign.
+    fn mayo_verdict(&self, signer: usize, msg: &[u8], sig: &[u8; MAYO_SIG_BYTES]) -> bool {
+        {
+            let cache = self.verdict_cache.lock().expect("verdict cache mutex poisoned");
+            if let Some(verdict) = cache.get(signer, msg, sig) {
+                return verdict;
+            }
+        }
+        let verdict = self
+            .expanded_pks
+            .get(signer)
+            .is_some_and(|epk| verify_expanded::<Mayo2>(msg, sig, epk).unwrap_or(false));
+        let mut cache = self.verdict_cache.lock().expect("verdict cache mutex poisoned");
+        cache.insert(signer, msg, sig, verdict);
+        verdict
     }
 
     /// Backs the signature memo with an append-only log at `path`, so a
@@ -457,6 +574,8 @@ impl Clone for HybridScheme {
             mayo_seed: self.mayo_seed.clone(),
             pq_quorum: self.pq_quorum,
             sig_cache: Arc::clone(&self.sig_cache),
+            expanded_pks: Arc::clone(&self.expanded_pks),
+            verdict_cache: Arc::clone(&self.verdict_cache),
         }
     }
 }
@@ -545,12 +664,14 @@ impl CertificateScheme for HybridScheme {
             return false;
         }
 
-        // PQ half: MAYO2 sig against this signer's registered key.
-        let Some(mayo_pk) = self.mayo_pks.get(usize::from(attestation.signer)) else {
+        // PQ half: MAYO2 sig against this signer's registered key, using
+        // the per-epoch expanded key + verdict cache.
+        let signer = usize::from(attestation.signer);
+        if signer >= self.expanded_pks.len() {
             return false;
-        };
+        }
         let msg = namespaced_message(&self.namespace, &subject);
-        mayo_verify(&msg, &sig.pq, mayo_pk)
+        self.mayo_verdict(signer, &msg, &sig.pq)
     }
 
     fn verify_attestations<R, D, I>(
@@ -606,9 +727,11 @@ impl CertificateScheme for HybridScheme {
                     continue;
                 }
             };
-            match self.mayo_pks.get(usize::from(inner_att.signer)) {
-                Some(pk) if mayo_verify(&msg, &sig.pq, pk) => verified.push(hybrid),
-                _ => invalid.push(inner_att.signer),
+            let signer = usize::from(inner_att.signer);
+            if signer < self.expanded_pks.len() && self.mayo_verdict(signer, &msg, &sig.pq) {
+                verified.push(hybrid)
+            } else {
+                invalid.push(inner_att.signer)
             }
         }
         // Any leftovers not returned by the inner batch are invalid.
@@ -694,9 +817,8 @@ impl CertificateScheme for HybridScheme {
             certificate.signers.iter().zip(&certificate.pq_sigs),
             self.pq_quorum,
             |signer, sig| {
-                self.mayo_pks
-                    .get(usize::from(signer))
-                    .is_some_and(|pk| mayo_verify(&msg, sig, pk))
+                let idx = usize::from(signer);
+                idx < self.expanded_pks.len() && self.mayo_verdict(idx, &msg, sig)
             },
         )
     }
@@ -736,6 +858,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("mayo_sigs.log")
+    }
+
+    #[test]
+    fn verdict_cache_hit_returns_stored_verdict() {
+        let mut c = VerdictCache::new(8);
+        let sigA = sig(1);
+        c.insert(3, b"msg-x", &sigA, true);
+        c.insert(3, b"msg-x", &sig(2), false);
+        assert_eq!(c.get(3, b"msg-x", &sigA), Some(true));
+        assert_eq!(c.get(3, b"msg-x", &sig(2)), Some(false));
+    }
+
+    /// The cache key binds the exact (signer, message, signature) triple:
+    /// a verdict stored under one signer must never surface for another —
+    /// the same bytes signed-positioned under a different index are a
+    /// different input to the verification function.
+    #[test]
+    fn verdict_cache_isolates_signers_messages_and_sigs() {
+        let mut c = VerdictCache::new(8);
+        let s = sig(1);
+        c.insert(3, b"msg-x", &s, true);
+        assert_eq!(c.get(4, b"msg-x", &s), None, "signer bleed");
+        assert_eq!(c.get(3, b"msg-y", &s), None, "message bleed");
+        assert_eq!(c.get(3, b"msg-x", &sig(9)), None, "signature bleed");
+    }
+
+    /// Eviction is FIFO and correctness-neutral: evicted entries simply
+    /// miss (costing one recomputation in production), never misreport.
+    #[test]
+    fn verdict_cache_evicts_oldest_first() {
+        let mut c = VerdictCache::new(4);
+        for i in 0..6u8 {
+            c.insert(i as usize, &[i], &sig(i), true);
+        }
+        assert_eq!(c.get(0, &[0], &sig(0)), None, "oldest must be evicted");
+        assert_eq!(c.get(1, &[1], &sig(1)), None, "second-oldest evicted");
+        assert_eq!(c.get(5, &[5], &sig(5)), Some(true), "newest retained");
+        assert!(c.verdicts.len() <= 4);
+    }
+
+    /// Re-inserting an existing key must not duplicate the FIFO entry —
+    /// duplicates would skew eviction order and waste capacity.
+    #[test]
+    fn verdict_cache_reinsert_is_idempotent() {
+        let mut c = VerdictCache::new(4);
+        let s = sig(1);
+        c.insert(3, b"m", &s, true);
+        c.insert(3, b"m", &s, true);
+        assert_eq!(c.order.len(), 1);
+        assert_eq!(c.get(3, b"m", &s), Some(true));
     }
 
     #[test]

@@ -418,6 +418,95 @@ fn compute_rhs<P: ParameterSet>(v_pv: &mut [u64], t: &[u8], y: &mut [u8]) {
 // Top-level verify
 // ---------------------------------------------------------------------------
 
+/// Pre-expanded MAYO public key: the P1/P2/P3 limb matrices derived from a
+/// compact public key, computed once and reused across verifications.
+///
+/// Expansion is deterministic per compact key — for MAYO-2 it dominates the
+/// cost of `verify` (a ~100 KB AES-128-CTR keystream plus limb unpacking),
+/// so any caller verifying more than one signature against the same key
+/// (consensus validators verify thousands per hour against a static epoch
+/// key set) should expand once and use `verify_expanded`.
+///
+/// The expansion is purely a performance representation: `verify_expanded`
+/// returns bit-identical verdicts to `verify` on the same inputs.
+#[derive(Clone)]
+pub struct ExpandedPublicKey {
+    p1: Vec<u64>,
+    p2: Vec<u64>,
+    p3: Vec<u64>,
+}
+
+impl ExpandedPublicKey {
+    /// Expand a compact public key. Returns `Error::InvalidLength` if `cpk`
+    /// is not exactly `P::PK_BYTES`.
+    ///
+    /// Note: for the large parameter sets (MAYO-3/5) the expanded matrices
+    /// are hundreds of KB per key — cache them only when the caller owns the
+    /// memory budget (validators do; embedded verifiers may prefer the
+    /// streaming path in plain `verify`).
+    pub fn expand<P: ParameterSet>(cpk: &[u8]) -> Result<Self, Error> {
+        let (p1, p2, p3) = expand_pk::<P>(cpk)?;
+        Ok(Self { p1, p2, p3 })
+    }
+
+    /// Heap bytes held by this expansion (limbs only).
+    pub fn heap_bytes(&self) -> usize {
+        (self.p1.len() + self.p2.len() + self.p3.len()) * 8
+    }
+}
+
+/// Message/signature preparation shared by every verify path: signature
+/// length check, message hash, salt parse, target vector `t`, decoded
+/// signature vector `s`. Everything up to (but excluding) the public-map
+/// evaluation is independent of the public key.
+fn prepare<P: ParameterSet>(
+    message: &[u8],
+    signature: &[u8],
+) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    if signature.len() != P::SIG_BYTES {
+        return Err(Error::InvalidLength {
+            expected: P::SIG_BYTES,
+            actual: signature.len(),
+        });
+    }
+
+    // Hash message
+    let mut digest = vec![0u8; P::DIGEST_BYTES];
+    shake256(&mut digest, message);
+
+    // Parse signature: [packed_s: SIG_BYTES - SALT_BYTES] [salt: SALT_BYTES]
+    // Note: reference C impl places salt at the END of the signature.
+    let salt = &signature[P::SIG_BYTES - P::SALT_BYTES..];
+    let packed_s = &signature[..P::SIG_BYTES - P::SALT_BYTES];
+
+    // Compute t = H(digest || salt)
+    let mut t_enc = vec![0u8; P::M_BYTES];
+    let mut to_hash = vec![0u8; P::DIGEST_BYTES + P::SALT_BYTES];
+    to_hash[..P::DIGEST_BYTES].copy_from_slice(&digest);
+    to_hash[P::DIGEST_BYTES..].copy_from_slice(salt);
+    shake256(&mut t_enc, &to_hash);
+
+    let mut t = vec![0u8; P::M];
+    decode(&t_enc, &mut t, P::M);
+
+    // Decode signature vector s
+    let mut s = vec![0u8; P::K * P::N];
+    decode(packed_s, &mut s, P::K * P::N);
+
+    Ok((t, s))
+}
+
+/// Public-map evaluation + final comparison shared by every verify path.
+fn finish<P: ParameterSet>(ps: Vec<u64>, s: &[u8], t: &[u8]) -> bool {
+    let mut sps = calculate_sps::<P>(&ps, s);
+    let mut y = vec![0u8; P::M];
+    compute_rhs::<P>(&mut sps, t, &mut y);
+
+    // compute_rhs computes: y = t XOR temp, where temp = eval(public_map).
+    // For a valid signature eval(public_map) == t, so y is all zero.
+    y.iter().all(|&b| b == 0)
+}
+
 /// Verify a MAYO signature.
 ///
 /// # Errors
@@ -428,43 +517,15 @@ pub fn verify<P: ParameterSet>(
     signature: &[u8],
     cpk: &[u8],
 ) -> Result<bool, Error> {
-    if signature.len() != P::SIG_BYTES {
-        return Err(Error::InvalidLength {
-            expected: P::SIG_BYTES,
-            actual: signature.len(),
-        });
-    }
     if cpk.len() != P::PK_BYTES {
         return Err(Error::InvalidLength {
             expected: P::PK_BYTES,
             actual: cpk.len(),
         });
     }
+    let (t, s) = prepare::<P>(message, signature)?;
 
-    // 2. Hash message
-    let mut digest = vec![0u8; P::DIGEST_BYTES];
-    shake256(&mut digest, message);
-
-    // 3. Parse signature: [packed_s: SIG_BYTES - SALT_BYTES] [salt: SALT_BYTES]
-    // Note: reference C impl places salt at the END of the signature.
-    let salt = &signature[P::SIG_BYTES - P::SALT_BYTES..];
-    let packed_s = &signature[..P::SIG_BYTES - P::SALT_BYTES];
-
-    // 4. Compute t = H(digest || salt)
-    let mut t_enc = vec![0u8; P::M_BYTES];
-    let mut to_hash = vec![0u8; P::DIGEST_BYTES + P::SALT_BYTES];
-    to_hash[..P::DIGEST_BYTES].copy_from_slice(&digest);
-    to_hash[P::DIGEST_BYTES..].copy_from_slice(salt);
-    shake256(&mut t_enc, &to_hash);
-
-    let mut t = vec![0u8; P::M];
-    decode(&t_enc, &mut t, P::M);
-
-    // 5. Decode signature vector s
-    let mut s = vec![0u8; P::K * P::N];
-    decode(packed_s, &mut s, P::K * P::N);
-
-    // 6. Evaluate public map. Large parameter sets (MAYO-3/5) stream the
+    // Evaluate public map. Large parameter sets (MAYO-3/5) stream the
     // public-key expansion row-by-row to bound peak memory; small sets
     // materialise P1/P2/P3 up front (faster, single AES pass).
     let ps = if P::STREAM_EXPAND {
@@ -475,12 +536,20 @@ pub fn verify<P: ParameterSet>(
         let (p1, p2, p3) = expand_pk::<P>(cpk)?;
         calculate_ps::<P>(&p1, &p2, &p3, &s)
     };
-    let mut sps = calculate_sps::<P>(&ps, &s);
-    let mut y = vec![0u8; P::M];
-    compute_rhs::<P>(&mut sps, &t, &mut y);
+    Ok(finish::<P>(ps, &s, &t))
+}
 
-    // 7. Compare y == 0 (since compute_rhs XORs with t, y should be 0 for valid sig)
-    // Actually compute_rhs computes: y = t XOR temp, where temp = eval(public_map)
-    // For a valid signature, eval(public_map) should equal t, so y should be 0.
-    Ok(y.iter().all(|&b| b == 0))
+/// Verify a MAYO signature against a pre-expanded public key.
+///
+/// Bit-identical verdict to `verify` — the expansion is cached, nothing
+/// else changes. Length mismatches in `signature` produce the same
+/// `Error::InvalidLength` as `verify`.
+pub fn verify_expanded<P: ParameterSet>(
+    message: &[u8],
+    signature: &[u8],
+    epk: &ExpandedPublicKey,
+) -> Result<bool, Error> {
+    let (t, s) = prepare::<P>(message, signature)?;
+    let ps = calculate_ps::<P>(&epk.p1, &epk.p2, &epk.p3, &s);
+    Ok(finish::<P>(ps, &s, &t))
 }
