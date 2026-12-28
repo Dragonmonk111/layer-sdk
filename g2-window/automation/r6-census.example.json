@@ -1,0 +1,14 @@
+{
+  "_comment": "Non-secret r6-census-report template. Never put token or key material in this file. Use token_fd or a protected token_file outside the repo.",
+  "moniker": "OPERATOR_MONIKER",
+  "seat": "00000000",
+  "share_request": "/path/to/share-request.json",
+  "log_file": "/path/to/slay3rd.log",
+  "r6_checkpoint": "/path/to/r6-work/r6-state.json",
+  "state_path": "/path/to/r6-census-state.json",
+  "relay": "https://RELAY_HOST:8792",
+  "tls_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+  "interval_secs": 0,
+  "allow_insecure_http": false,
+  "allow_argv_token": false
+}

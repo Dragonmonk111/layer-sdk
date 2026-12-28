@@ -5,6 +5,8 @@ Usage: mk-node-toml.py <shared.json> <moniker> <anchor_height> <anchor_digest> \
          [old_node.toml] [--state-sync-donors host:9090,host2:9090]
 
 Peers = every OTHER validator in the set (sorted order = validator_index).
+The anchor height is also written as committee_activation_height so the
+lightclient Committee RPC can expose the generation transition.
 If old_node.toml is given, its listen paths/data_dir are preserved.
 --state-sync-donors emits a [state_sync] block — REQUIRED for new seats
 (lesson 7/G2: a fresh node without it cannot verify proposals, and
@@ -44,6 +46,7 @@ def keep(key, default):
 
 out = f"""validator_index = {me['validator_index']}
 chain_id = "{shared['chain_id']}"
+committee_activation_height = {int(anchor_h)}
 p2p_listen = {keep('p2p_listen', '"0.0.0.0:7001"')}
 grpc_listen = {keep('grpc_listen', '"0.0.0.0:9090"')}
 bls_key_path = {keep('bls_key_path', '"/keys/keys.json"')}

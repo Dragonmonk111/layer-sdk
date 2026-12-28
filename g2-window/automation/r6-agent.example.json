@@ -1,0 +1,19 @@
+{
+  "_comment": "Non-secret r6-agent config template. Copy to r6-seat.json and edit paths/placeholders. Never put token, seed, share_hex, or private key material in this file.",
+  "relay": "https://RELAY_HOST:8792",
+  "tls_fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+  "keys": "/path/to/keys.json",
+  "gtk": "/path/to/generate-testnet-keys",
+  "require_gtk_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "workdir": "/path/to/r6-work",
+  "spec_name": "dkg-info-r6.json",
+  "require_spec_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "sealed_blob": "/path/to/tokens-sealed-r6.json",
+  "kem_pem": "/path/to/mlkem-key.pem",
+  "share_request": "/path/to/share-request.json",
+  "heartbeat_secs": 60,
+  "safety_timeout_hours": 0,
+  "allow_insecure_http": false,
+  "allow_unpinned_spec": false,
+  "allow_argv_token": false
+}
