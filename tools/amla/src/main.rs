@@ -28,6 +28,7 @@ mod encounter;
 mod events;
 mod filecert;
 mod index;
+mod ingest;
 mod liveness;
 mod moult;
 mod pack;
@@ -72,6 +73,7 @@ fn usage() -> ! {
     eprintln!("  amla calibrate [--responses responses.jsonl] [--packs packs/] [--window N] [--out reports/]");
     eprintln!("  amla thresholds show|propose [--rules rules.json] [--report report.json] [--rationale text]");
     eprintln!("  amla moult <bundle.json|pack.json> [--refs id1,id2] [--contract <addr>]");
+    eprintln!("  amla ingest --format hl7v2|fhir|csv --in <file> [--map map.json] [--strict] [--out events.jsonl]");
     eprintln!("  amla liveness <tape.jsonl> [--at ts_ns] [--rules rules.json] [--replay]
   amla align --a ta.txt --b tb.txt [--out alignment.json] [--id id] [--encounter key] [--at ts_ns]
   amla claimcheck --claims claims.json [--out verdicts.json] [--note-sha x] [--claim-map-sha y]");
@@ -871,6 +873,49 @@ fn main() -> Result<()> {
                     println!("ED audit written: {}", path);
                 }
             }
+        }
+        "ingest" => {
+            // EHR adapter layer: normalize HL7v2 / FHIR R4 / CSV input into
+            // the canonical JSONL event stream the companions consume.
+            // Nothing interpreted, malformed input rejected loudly.
+            let format = flag("--format").unwrap_or_else(|| usage());
+            let inp = flag("--in").unwrap_or_else(|| usage());
+            let text = std::fs::read_to_string(&inp)
+                .map_err(|e| anyhow::anyhow!("cannot read {inp}: {e}"))?;
+            let map = match flag("--map") {
+                Some(p) => {
+                    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p)?)?;
+                    ingest::CodeMap::from_json(&v).map_err(anyhow::Error::msg)?
+                }
+                None => ingest::CodeMap::default_pilot(),
+            };
+            let strict = has("--strict");
+            let (events, stats) = match format.as_str() {
+                "hl7v2" => ingest::parse_hl7v2(&text, &map, strict).map_err(anyhow::Error::msg)?,
+                "fhir" => ingest::parse_fhir(&text, &map, strict).map_err(anyhow::Error::msg)?,
+                "csv" => ingest::parse_csv(&text, &map, strict).map_err(anyhow::Error::msg)?,
+                other => {
+                    eprintln!("unknown --format '{other}' (expected hl7v2|fhir|csv)");
+                    usage();
+                }
+            };
+            let mut out_text = String::new();
+            for ev in &events {
+                out_text.push_str(&serde_json::to_string(ev)?);
+                out_text.push('\n');
+            }
+            match flag("--out") {
+                Some(p) => {
+                    std::fs::write(&p, &out_text)?;
+                    println!("wrote {} events -> {}", events.len(), p);
+                }
+                None => print!("{out_text}"),
+            }
+            eprintln!(
+                "ingest: {} events, {} skipped-unknown-code, {} skipped-nonnumeric{}",
+                stats.events, stats.skipped_unknown, stats.skipped_nonnumeric,
+                if strict { " (strict)" } else { "" }
+            );
         }
         _ => usage(),
     }
