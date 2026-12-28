@@ -3221,6 +3221,7 @@ dependencies = [
  "chacha20poly1305",
  "classic-mceliece-rust",
  "curve25519-dalek-ng",
+ "ed25519-dalek",
  "hex",
  "ml-kem",
  "rand 0.8.5",
