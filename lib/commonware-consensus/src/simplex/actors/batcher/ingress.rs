@@ -177,7 +177,7 @@ mod tests {
     use crate::{
         simplex::{
             scheme::ed25519,
-            types::{Finalize, Notarize, Nullify, Vote},
+            types::{Finalize, Notarize, Nullify, Proposal, Vote},
         },
         types::{Epoch, Round},
     };

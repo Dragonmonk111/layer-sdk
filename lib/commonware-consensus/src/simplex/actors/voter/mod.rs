@@ -366,7 +366,7 @@ mod tests {
             let (actor, mut mailbox) = Actor::new(context.clone(), cfg);
 
             // Create a dummy resolver mailbox
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_2"), NZUsize!(10));
             let resolver = resolver::Mailbox::new(resolver_sender);
 
@@ -600,7 +600,7 @@ mod tests {
             let (actor, mut mailbox) = Actor::new(context.clone(), voter_config);
 
             // Create a dummy resolver mailbox
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_3"), NZUsize!(10));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
 
@@ -1262,7 +1262,7 @@ mod tests {
             };
             let (voter, mut mailbox) = Actor::new(context.clone(), voter_cfg);
 
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_4"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
@@ -1663,7 +1663,7 @@ mod tests {
             let (voter, mut mailbox) = Actor::new(context.with_label("voter"), voter_cfg);
 
             // Resolver and batcher mailboxes
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_6"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
@@ -1755,7 +1755,7 @@ mod tests {
             let (voter, _mailbox) = Actor::new(context.with_label("voter_restarted"), voter_cfg);
 
             // Resolver and batcher mailboxes
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_7"), NZUsize!(8));
             let resolver_mailbox = resolver::Mailbox::new(resolver_sender);
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
@@ -3871,7 +3871,7 @@ mod tests {
             };
             let (actor, mut mailbox) = Actor::new(context.clone(), cfg);
 
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_15"), NZUsize!(10));
             let resolver = resolver::Mailbox::new(resolver_sender);
 
@@ -4070,7 +4070,7 @@ mod tests {
             };
             let (actor, mut mailbox) = Actor::new(context.clone(), cfg);
 
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_16"), NZUsize!(10));
             let resolver = resolver::Mailbox::new(resolver_sender);
 
@@ -5146,7 +5146,7 @@ mod tests {
             };
             let (voter, _mailbox) = Actor::new(context.with_label("voter_restarted"), voter_cfg);
 
-            let (resolver_sender, resolver_receiver) =
+            let (resolver_sender, mut resolver_receiver) =
             mailbox::new(context.with_label("resolver_mailbox_18"), NZUsize!(8));
             let (batcher_sender, mut batcher_receiver) = mailbox::new(
                 context.with_label("batcher_mailbox_restart"),
