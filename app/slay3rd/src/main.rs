@@ -1499,6 +1499,49 @@ let participants = match commonware_utils::ordered::Set::try_from(participant_ke
     let (exec_tx, exec_rx) = tokio::sync::mpsc::unbounded_channel::<FinalizedBlock>();
     tokio::spawn(run_executor(app_arc.clone(), layer_node.clone(), exec_rx));
 
+    // Auto-rescue watchdog (the arming half of the sentinel design). The
+    // consumption half above detects the sentinel at startup; nothing armed
+    // it until now — the 2026-12-30 home-vb incident sat execution-halted
+    // for hours awaiting manual rescue. Signal: executed-height PROGRESS,
+    // not gap size — at tip execution advances every block, in healthy
+    // catch-up it advances continuously, so zero progress for the threshold
+    // is exactly "the backward-walk has failed in practice" in both regimes
+    // (retention-floor depth or fetch starvation). On stall: arm the
+    // sentinel and exit — the supervisor restarts into a forced state-sync.
+    // Known edge: a network-wide finalization halt also shows zero progress
+    // and would trigger a harmless resync loop at the threshold cadence;
+    // accepted for v1 since the chain being down dwarfs the churn cost.
+    #[cfg(feature = "rocksdb")]
+    if config.state_sync.is_some() {
+        let node = layer_node.clone();
+        let sentinel_path = force_sync_sentinel.clone();
+        tokio::spawn(async move {
+            const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+            const STALL_THRESHOLD: std::time::Duration = std::time::Duration::from_secs(600);
+            let mut last_height = node.executed_tip().await.0;
+            let mut last_progress = std::time::Instant::now();
+            loop {
+                tokio::time::sleep(CHECK_INTERVAL).await;
+                let h = node.executed_tip().await.0;
+                if h != last_height {
+                    last_height = h;
+                    last_progress = std::time::Instant::now();
+                    continue;
+                }
+                if last_progress.elapsed() >= STALL_THRESHOLD {
+                    error!(
+                        sentinel = %sentinel_path,
+                        stalled_height = h,
+                        "execution stalled — arming state-sync auto-rescue sentinel and exiting for supervisor restart"
+                    );
+                    let _ = std::fs::write(&sentinel_path, b"armed");
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    std::process::exit(1);
+                }
+            }
+        });
+    }
+
     // Payload-only record repair: heights committed on the fast-forward
     // path never emit Activity::Finalization, so their proposal/cert
     // records are absent by construction. The sweep backfills them from
