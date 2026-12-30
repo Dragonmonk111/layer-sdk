@@ -108,8 +108,12 @@ where
 
     pub fn update(&mut self, proposal: &Proposal<D>, recovered: bool) -> Change<D> {
         // Once we detect equivocation we refuse to record any additional
-        // proposals, even if they target the original payload.
-        if self.status == Status::Equivocated {
+        // vote-path proposals, even if they target the original payload.
+        // Certificates are the exception: they are quorum proof and remain
+        // authoritative after equivocation — a conflicting certificate
+        // replaces the recorded proposal rather than being skipped, so the
+        // slot can never diverge from the certificate the round adopts.
+        if self.status == Status::Equivocated && !recovered {
             return Change::Skipped;
         }
         match &self.proposal {
@@ -123,7 +127,10 @@ where
                 Change::New
             }
             Some(existing) if existing == proposal => {
-                if recovered {
+                // A matching certificate authenticates the proposal — but it
+                // must never clear recorded equivocation: once conflicting
+                // proposals for the view exist, that evidence is permanent.
+                if recovered && self.status != Status::Equivocated {
                     self.status = Status::Verified;
                 }
                 Change::Unchanged
@@ -296,7 +303,46 @@ mod tests {
         assert_eq!(slot.status(), Status::Equivocated);
         // Verifier completion arriving afterwards must be ignored.
         assert!(!slot.mark_verified());
-        assert!(matches!(slot.update(&conflicting, true), Change::Skipped));
+        // A repeat of the same certificate is processed (certificates are
+        // authoritative even after equivocation) but changes nothing and —
+        // critically — does not clear the recorded equivocation.
+        assert!(matches!(slot.update(&conflicting, true), Change::Unchanged));
+        assert_eq!(slot.status(), Status::Equivocated);
+    }
+
+    #[test]
+    fn certificate_replaces_after_equivocation() {
+        // The crash-vector regression test: vote-path equivocation is
+        // recorded first, then the certificate arrives. The certificate is
+        // quorum proof and must replace the retained vote-path proposal —
+        // otherwise the round's slot diverges from the certificate it
+        // adopts, and the certification invariant (slot proposal must match
+        // notarization proposal) is violated at exactly the moment a
+        // Byzantine leader is attacking.
+        let mut slot = Slot::<Sha256Digest>::new();
+        let round = Rnd::new(Epoch::new(30), View::new(5));
+        let proposal_a = Proposal::new(round, View::new(4), Sha256Digest::from([21u8; 32]));
+        let proposal_b = Proposal::new(round, View::new(4), Sha256Digest::from([22u8; 32]));
+
+        // Two conflicting vote-path proposals: equivocation recorded, first retained.
+        assert!(matches!(slot.update(&proposal_a, false), Change::New));
+        assert!(matches!(
+            slot.update(&proposal_b, false),
+            Change::Equivocated { .. }
+        ));
+        assert_eq!(slot.proposal(), Some(&proposal_a));
+        assert_eq!(slot.status(), Status::Equivocated);
+
+        // The certificate for the second proposal must still replace the slot.
+        match slot.update(&proposal_b, true) {
+            Change::Equivocated { dropped, retained } => {
+                assert_eq!(dropped, proposal_a);
+                assert_eq!(retained, proposal_b);
+            }
+            other => panic!("certificate must replace after equivocation, got {other:?}"),
+        }
+        assert_eq!(slot.proposal(), Some(&proposal_b));
+        assert_eq!(slot.status(), Status::Equivocated);
     }
 
     #[test]
@@ -331,7 +377,8 @@ mod tests {
             slot.update(&proposal_b, true),
             Change::Equivocated { .. }
         ));
-        assert!(matches!(slot.update(&proposal_b, true), Change::Skipped));
+        // The repeat certificate is processed but must not clear equivocation.
+        assert!(matches!(slot.update(&proposal_b, true), Change::Unchanged));
         assert_eq!(slot.status(), Status::Equivocated);
     }
 }

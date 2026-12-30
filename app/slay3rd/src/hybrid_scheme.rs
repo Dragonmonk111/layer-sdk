@@ -142,7 +142,10 @@ const VERDICT_CACHE_CAP: usize = 16384;
 ///
 /// Both positive and negative verdicts are cached (both are deterministic).
 /// Eviction is correctness-neutral — it costs one recomputation. Worst-case
-/// memory is bounded (cap × ~350 B). An attacker flooding invalid signatures
+/// memory is bounded: keys embed the full signature (186 B for
+/// MAYO-2) and message bytes, and are stored in both the map and the FIFO
+/// queue — roughly 1 KB per entry, so at most ~16 MB at the default cap.
+/// An attacker flooding invalid signatures
 /// can churn the cache, but the degradation is graceful: verification falls
 /// back to raw cost, never to a wrong answer.
 ///
