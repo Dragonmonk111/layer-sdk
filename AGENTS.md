@@ -480,3 +480,127 @@ ancestor" (that invariant is what saved the chain on Oct-21).
 - Unresolved: operator key-distribution format for 1MB pubkeys (registry/keyserver
   vs file-exchange), official KAT harness lives in /c/tmp (not committed anywhere —
   harness portability if machine changes).
+
+## MitrX GP-trainer review packet (2026-12-28) — held for clinical-review phase
+
+- Shareable artifact: `C:\Users\Taj\Downloads\GP-TRAINER-PACKET-v1.zip`; expanded
+  packet: `C:\Users\Taj\Downloads\GP-TRAINER-PACKET\`.
+- Contains five synthetic GP consultations (headache complete/omission,
+  exertional chest pain, ACE-inhibitor monitoring complete/omission), actual
+  generated audit HTML/JSON + retrieval JSON + stdout + per-case summaries,
+  reviewer guide, structured evaluation form, paid-review invitation, case index,
+  build provenance and SHA-256 manifest. Local `build/` artifacts are excluded.
+- Engineering verification: AMLA 172/172 tests passed; all five cases generated
+  successfully and outputs were read back from JSON. Source punctuation fix is
+  local commit `b985930` (not pushed as of this note).
+- Use when approaching the paid GP-trainer review phase. It is synthetic
+  pre-clinical review material only, not clinical validation, regulatory evidence
+  or an endorsement. Preserve the disclosed limitations: narrow draft checklists,
+  lexical extraction, weak addressed semantics, retrieval noise and automation-
+  bias risk. Fill contact details and agree honorarium before circulation.
+
+## Pre-mainnet blocker — upgrade/crossover continuity (2026-12-28, user directive)
+
+- The automated reshare ceremony crossover caused a ~day-long chain halt, and
+  even after restart the chain took hours to recover correct cadence. For
+  Web2-integrated services (hospital verification tenants) this is the first
+  blocker to close before mainnet: real-world clinical work cannot wait a day
+  on a chain upgrade.
+- Requirement: upgrade/crossover must be effectively instantaneous or
+  non-interrupting. Design directions to evaluate before committing:
+  (a) continuous chain with rolling changeover — validators migrate version
+      by version while quorum is maintained, no coordinated halt;
+  (b) blue/green committee overlap — incoming committee runs in shadow and
+      finality handoff happens in-protocol rather than by stopping the old set;
+  (c) offline-tolerant edge as a guaranteed contract — hospital tenants queue
+      commitments locally and anchors catch up, so even a degraded chain never
+      blocks clinical work (already the design posture; must become a tested
+      guarantee, not an aspiration);
+  (d) upgrade drills as release gates — halt duration and cadence-recovery
+      time measured in rehearsal, with explicit thresholds, before any
+      mainnet ceremony.
+- Track alongside the RC23 key-protection/ceremony gates as a first-class
+  mainnet-readiness item. The user framed it as: "the automation chain
+  crossover and the upgrade should be instantaneous — real-world work
+  minimally intervened, or a continuous chain and then a changeover."
+
+## R6 automation — state of the work (verified 2026-12-28)
+
+- The full R6 ceremony-automation suite lives in `g2-window/automation/`:
+  r6-agent.py, r6-orchestrate.py, r6-relay-server.py, r6-window.py,
+  r6-census-report.py, r6-cutover-agent.py, r6-fake-gtk.py, r6-rehearse.sh
+  plus example configs and R6-AUTOMATION-DESIGN.md (406 lines, distilling
+  R1-R5 failure evidence into hard gates).
+- Per its own design doc, the scaffold is implemented but NEVER
+  syntax-executed, never rehearsed offline or live. Validation gates in
+  section 6 of the design doc (py_compile, seal roundtrips, fake-GTK and
+  real-GTK rehearsals, relay ACL tests, cutover dry runs) are all still open.
+- The suite is entirely UNTRACKED in git — days of ceremony-hardening work
+  exist only in the working tree of one machine. It also sits beside
+  sensitive artifacts (tokens-sealed-r5-*.json, per-seat-tokens.json,
+  dkg-relay-tokens-v2, kempubs-live, share-requests-live) — any commit must
+  be curated file-by-file per the ceremony secret-handling rules; never
+  git-add the directory wholesale.
+- Continuity implementation (UPGRADE-CONTINUITY.md Layers 1-2) must BUILD
+  ON this machinery, not duplicate it: the R6 design already implements
+  canonical finalize sets, census AT/BEHIND/AHEAD classification,
+  bounded-by-completion agents, and cutover scaffolds. The design doc
+  itself names in-protocol halt-at-height and in-protocol rotation as
+  chain-binary work outside ceremony-script scope.
+
+## Seat-health investigation — home-vb / vahana (2026-12-28)
+
+- Status API: home-vb trailing ~14.3k blocks and worsening, last-seen
+  ~33min at probe time; vahana trailing ~2k and slowly drifting, still
+  reporting. All other seats at tip; chain cadence/availability healthy.
+- home-vb VM (VirtualBox Ubuntu2204-Node on the Windows host) is RUNNING
+  since 2026-12-25 — NOT paused, so the host-sleep failure mode is excluded.
+  NAT port-forwarding: host 7001->guest 7001 (p2p), host 2222+2223->guest 22.
+- SSH into the VM failed authentication for all tried combinations
+  (id_rsa/id_ed25519/ovh_g1 x taj/ubuntu/node/validator) — no access path
+  documented in repo memory. Diagnosis inside the VM blocked on the user
+  supplying the correct user/key or running commands locally.
+- vahana (57.129.103.229) is an external seat — recovery action belongs to
+  its operator per the G2 window docs.
+- Per live-validator change control: no action taken on either seat;
+  investigation was read-only. Next steps need the user's access details
+  and explicit permission.
+
+
+## Triple-hybrid v4 tranche (2027-01-01) — envelope v4 complete + ceremony wiring
+
+- **jc-share v4 shipped** (commit f42a2dd, commonware): scheme
+  `x25519-mlkem768-mceliece6688128f-xchacha20poly1305-v4` — all three shared
+  secrets in one KDF `sha256(domain || x || mlkem || mce)`. 15/15 unit tests
+  + CLI e2e byte-exact, wrong-seed/tamper/truncation all rejected.
+  Wire format: `kem_ct_hex` = mlkem768 ct (1088B) || mceliece ct (208B),
+  fixed framing. Precedence strongest-wins: bundle path auto-produces v4;
+  mce-only falls back v3, kem-only v2; unseal backwards-compatible v1–v4.
+- **CRITICAL CORRECTION — dealings were never PQ-protected.** The R5-era
+  X25519+ML-KEM hybrid protected RELAY WRITE TOKENS (hours-lived, HNDL-exempt
+  by design), NOT consensus-share dealings. GTK (generate-testnet-keys) seals
+  dealing-priv files internally with hardcoded v1 X25519-only — the actual
+  share material was harvest-now-decrypt-later exposed in every past ceremony.
+  v4 is therefore a first-time fix, not regression-avoidance.
+- **Transport wiring** (commit 32a1b65): nested composition in r6-agent.py —
+  GTK's exact v1 ciphertext bytes travel INSIDE the v4 envelope; no GTK
+  surgery pre-mainnet. Nested-weak-inner is sound: outer v4 is the security
+  bottleneck by construction. Wraps generated once, persisted `<name>.v4wrap`
+  (immutability/crash-resume byte-identity). Bundle identity-binding enforced
+  (bundle ed == spec player, else refuse — substitution-attack guard). Failure
+  semantics loud: missing bundle/non-v4 artifact = hard error, no silent
+  downgrade; escape hatch is explicit `allow_v1_transport`. Fixture
+  r6-v4-transport-test.py 6/6 green.
+- Key insight for why triple not double: x25519 contributes ZERO vs quantum
+  adversary (Shor) — v3 was only as strong as mceliece alone in the PQ regime.
+  Two independent PQ families (lattices + Goppa codes) survive cryptanalytic
+  surprise (SIDH-2022 collapse argument); mceliece dominates all costs so the
+  other legs are effectively free.
+- Doctrine: one operator seed backs everything — ed25519 identity, x25519
+  (v1 legacy), mlkem + mceliece (v4) all derived deterministically. No new
+  key material enters the ceremony inventory.
+- Remaining for Monday: linux operator binary (bullseye build), operator
+  instruction: agents auto-publish keybundle-<seat>.json at startup — zero
+  new operator action, but fleet must run the updated agent together.
+- Post-ceremony tranche: native v4 inside GTK (generate-testnet-keys) is the
+  correct long-term structure; nested wrapper is the pre-mainnet composition.
