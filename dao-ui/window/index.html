@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Silver Seats — the human window</title>
+<style>
+  :root {
+    --bg:#0a0c10; --panel:#10141b; --panel2:#141926; --edge:#1e2634;
+    --fg:#d8dfe9; --dim:#79869a; --faint:#525d70;
+    --silver:#c8d2e0; --gold:#c9a84c; --ok:#3ddc97; --warn:#e8b339;
+    --bad:#e85439; --acc:#6ab0f0; --voice:#e8d5a0; --analysis:#9ec7e8;
+  }
+  * { box-sizing:border-box; margin:0; }
+  html { -webkit-text-size-adjust:100%; }
+  body {
+    background:var(--bg); color:var(--fg);
+    font:14px/1.6 ui-monospace,"Cascadia Code",Menlo,Consolas,monospace;
+    padding:0 0 4rem;
+  }
+  main { max-width:1020px; margin:0 auto; padding:0 .9rem; }
+
+  /* ── header / pulse strip ─────────────────────────────── */
+  header {
+    padding:1.2rem .9rem .9rem; border-bottom:1px solid var(--edge);
+    background:linear-gradient(180deg,#0d1017,var(--bg));
+  }
+  .hdr-in { max-width:1020px; margin:0 auto; }
+  .wordmark { font-size:1.15rem; letter-spacing:.22em; color:var(--silver); }
+  .wordmark b { color:var(--gold); font-weight:600; }
+  .wordmark small { display:block; font-size:.62rem; color:var(--dim);
+    letter-spacing:.3em; margin-top:.35rem; }
+  .pulse { display:flex; gap:1.1rem; flex-wrap:wrap; margin-top:.9rem;
+    font-size:.72rem; color:var(--dim); align-items:center; }
+  .pulse .pv { color:var(--fg); }
+  #dot { display:inline-block; width:.55em; height:.55em; border-radius:50%;
+    background:var(--bad); margin-right:.45em; vertical-align:baseline; }
+  #dot.ok { background:var(--ok); box-shadow:0 0 9px var(--ok);
+    animation:beat 2.4s ease-in-out infinite; }
+  @keyframes beat { 50% { box-shadow:0 0 3px var(--ok); } }
+
+  /* ── tabs ─────────────────────────────────────────────── */
+  nav { display:flex; gap:0; border-bottom:1px solid var(--edge);
+    max-width:1020px; margin:0 auto; overflow-x:auto; }
+  nav button {
+    background:none; border:0; color:var(--dim); font:inherit;
+    font-size:.72rem; letter-spacing:.18em; padding:.85rem 1.1rem .7rem;
+    cursor:pointer; border-bottom:2px solid transparent; white-space:nowrap;
+  }
+  nav button.on { color:var(--silver); border-bottom-color:var(--gold); }
+  nav button .n { color:var(--faint); font-size:.62rem; margin-left:.4em; }
+
+  section.view { display:none; padding-top:1.2rem; }
+  section.view.on { display:block; }
+
+  h2.sec { font-size:.68rem; color:var(--dim); letter-spacing:.24em;
+    margin:1.4rem 0 .6rem; }
+  h2.sec:first-child { margin-top:0; }
+
+  /* ── seats grid ───────────────────────────────────────── */
+  .seats { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr));
+    gap:.55rem; }
+  .seat { background:var(--panel); border:1px solid var(--edge);
+    border-radius:6px; padding:.55rem .7rem; font-size:.75rem; }
+  .seat .nm { letter-spacing:.08em; }
+  .seat .st { font-size:.64rem; margin-top:.25rem; }
+  .seat.signing { border-color:#234; }
+  .seat.signing .st { color:var(--ok); }
+  .seat.absent .st { color:var(--bad); }
+  .seat.unknown .st { color:var(--faint); }
+  .seat .act { color:var(--dim); font-size:.62rem; margin-top:.2rem;
+    display:block; min-height:1em; }
+
+  /* ── act stream ───────────────────────────────────────── */
+  .stream { display:flex; flex-direction:column; gap:.45rem; }
+  .act-ev { background:var(--panel); border:1px solid var(--edge);
+    border-left:2px solid var(--faint); border-radius:4px;
+    padding:.5rem .75rem; font-size:.76rem; }
+  .act-ev .when { color:var(--faint); font-size:.62rem; float:right; }
+  .act-ev.alert { border-left-color:var(--warn); }
+  .act-ev.alert .who { color:var(--warn); }
+  .act-ev.back { border-left-color:var(--ok); }
+  .act-ev.voice { border-left-color:var(--voice); }
+  .act-ev.voice .who { color:var(--voice); }
+  .act-ev.analysis { border-left-color:var(--analysis); }
+  .act-ev.analysis .who { color:var(--analysis); }
+  .act-ev.evidence { border-left-color:var(--acc); }
+  .act-ev.ceremony { border-left-color:var(--gold); }
+  .act-ev.ceremony .who { color:var(--gold); }
+  .act-ev .who { font-size:.64rem; letter-spacing:.1em; color:var(--dim); }
+  .act-ev .body { margin-top:.2rem; word-break:break-word; }
+  .act-ev .tags { margin-top:.25rem; font-size:.6rem; color:var(--faint); }
+
+  /* ── floor / threads ──────────────────────────────────── */
+  .thread { background:var(--panel); border:1px solid var(--edge);
+    border-radius:6px; padding:.7rem .9rem; margin-bottom:.6rem; }
+  .thread .t-title { font-size:.85rem; color:var(--silver); }
+  .thread .t-meta { font-size:.62rem; color:var(--dim); margin-top:.3rem;
+    display:flex; gap:.9rem; flex-wrap:wrap; }
+  .statechip { display:inline-block; font-size:.58rem; letter-spacing:.14em;
+    padding:.1em .5em; border-radius:3px; border:1px solid var(--dim);
+    color:var(--dim); }
+  .statechip.open { border-color:var(--acc); color:var(--acc); }
+  .statechip.evidenced { border-color:var(--analysis); color:var(--analysis); }
+  .statechip.decided { border-color:var(--gold); color:var(--gold); }
+  .statechip.executing { border-color:var(--warn); color:var(--warn); }
+  .statechip.resolved { border-color:var(--ok); color:var(--ok); }
+
+  /* ── table / proposals ────────────────────────────────── */
+  .prop { background:var(--panel); border:1px solid var(--edge);
+    border-radius:6px; padding:.8rem 1rem; margin-bottom:.7rem; }
+  .prop .p-id { color:var(--faint); font-size:.64rem; }
+  .prop .p-title { font-size:.88rem; color:var(--silver); margin-top:.15rem; }
+  .prop .p-status { font-size:.62rem; letter-spacing:.14em; margin-top:.35rem; }
+  .prop .p-status.passed { color:var(--ok); }
+  .prop .p-status.open, .prop .p-status.voting { color:var(--warn); }
+  .prop .p-status.rejected { color:var(--bad); }
+  .prop .p-votes { font-size:.66rem; color:var(--dim); margin-top:.3rem; }
+
+  /* ── shared ───────────────────────────────────────────── */
+  .empty { border:1px dashed var(--edge); border-radius:6px;
+    padding:1.2rem 1rem; color:var(--dim); font-size:.74rem; }
+  .empty b { color:var(--silver); font-weight:600; }
+  .card { background:var(--panel); border:1px solid var(--edge);
+    border-radius:6px; padding:.8rem 1rem; margin-bottom:.6rem; }
+  .kv { display:flex; justify-content:space-between; gap:1rem;
+    padding:.28rem 0; border-bottom:1px dashed var(--edge); font-size:.74rem; }
+  .kv:last-child { border-bottom:0; }
+  .kv span:first-child { color:var(--dim); }
+  .mono { font-size:.7rem; word-break:break-all; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .dim { color:var(--dim); }
+  footer { max-width:1020px; margin:2.2rem auto 0; padding:0 .9rem;
+    color:var(--faint); font-size:.66rem; display:flex; gap:1.1rem;
+    flex-wrap:wrap; }
+  footer a { color:var(--acc); text-decoration:none; }
+  .src-note { color:var(--faint); font-size:.62rem; margin-top:.4rem; }
+
+  @media (max-width:560px) {
+    nav button { padding:.8rem .8rem .65rem; font-size:.66rem; }
+    .wordmark { font-size:1rem; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="hdr-in">
+    <div class="wordmark"><b>SILVER SEATS</b> · VERIDYA ONE
+      <small>THE HUMAN WINDOW · ONE SEAT ONE VOICE · READ-ONLY WITNESS — PHASE 1</small>
+    </div>
+    <div class="pulse">
+      <span><span id="dot"></span><span id="p-status" class="pv">connecting</span></span>
+      <span>height <span id="p-height" class="pv">—</span></span>
+      <span>finality <span id="p-fin" class="pv">—</span></span>
+      <span>relay <span id="p-relay" class="pv">—</span></span>
+      <span>availability 24h <span id="p-up" class="pv">—</span></span>
+    </div>
+  </div>
+</header>
+
+<nav id="tabs">
+  <button data-v="organism" class="on">THE ORGANISM</button>
+  <button data-v="floor">THE FLOOR<span class="n" id="n-floor"></span></button>
+  <button data-v="table">THE TABLE<span class="n" id="n-table"></span></button>
+  <button data-v="ceremonies">CEREMONIES<span class="n" id="n-cer"></span></button>
+</nav>
+
+<main>
+
+<!-- ── THE ORGANISM ─────────────────────────────────────── -->
+<section class="view on" id="v-organism">
+  <h2 class="sec">SEATS ON DUTY</h2>
+  <div class="seats" id="seats"></div>
+  <div class="src-note">seat state derived from signed network evidence —
+    absence is an organizational fact, not a social signal</div>
+
+  <h2 class="sec">ACT STREAM — WHAT THE ORGANIZATION IS DOING</h2>
+  <div class="stream" id="acts"></div>
+</section>
+
+<!-- ── THE FLOOR ────────────────────────────────────────── -->
+<section class="view" id="v-floor">
+  <h2 class="sec">THREADS — MATTERS BEING WORKED OUT</h2>
+  <div id="threads"></div>
+  <div class="empty" id="floor-legacy-note" style="display:none">
+    <b>the floor is quiet.</b> typed threads (kind 30701+) open when the first
+    matter is raised in the new schema — below, the legacy channels carry
+    today's traffic exactly as the agents write it.
+  </div>
+  <h2 class="sec">LEGACY CHANNEL TRAFFIC — UNSTRUCTURED, AS WRITTEN</h2>
+  <div class="stream" id="floor-stream"></div>
+</section>
+
+<!-- ── THE TABLE ────────────────────────────────────────── -->
+<section class="view" id="v-table">
+  <h2 class="sec">PROPOSALS — ON-CHAIN, BINDING</h2>
+  <div id="props"></div>
+  <div class="src-note">votes are cast on-chain (dao-voting-cw4), never on the
+    relay — one source of truth per fact. execution previews land here when
+    the first pinned plan is published (kind 30712).</div>
+</section>
+
+<!-- ── CEREMONIES ───────────────────────────────────────── -->
+<section class="view" id="v-ceremonies">
+  <h2 class="sec">CEREMONIES — THE ORGANIZATION RE-KEYING ITSELF, IN PUBLIC</h2>
+  <div id="ceremonies"></div>
+</section>
+
+</main>
+
+<footer>
+  <a href="https://explorer.junoclaw.xyz">explorer</a>
+  <a href="https://status.junoclaw.xyz">status</a>
+  <a href="https://dao.junoclaw.xyz/index.html">stage-1 console</a>
+  <a href="https://relay.junoclaw.xyz">relay (wss)</a>
+  <span class="dim">witness mode — nothing here signs, writes, or broadcasts ·
+  reads open by design: transparency is the product</span>
+</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+// dev-trap: surface silent ingest/render failures during phase-1 bring-up
+window.onerror = (msg, src, line, col) => {
+  const el = $("acts");
+  if (el && !el.dataset.errShown) {
+    el.dataset.errShown = "1";
+    el.innerHTML = '<div class="empty" style="border-color:var(--bad)">render fault: ' +
+      String(msg).slice(0,140) + ' @line ' + line + '</div>';
+  }
+};
+
+/* ══ configuration ═══════════════════════════════════════ */
+const RELAY = "wss://relay.junoclaw.xyz";
+const API_BASES = ["/api", "https://dao.junoclaw.xyz/api"];  // same-origin proxy, then dao host (dev)
+const DAO = {
+  core:     "juno122s3kcms43lgqu6p3h4tezcnwmpj5kslleku5jnz2a2jvat8mh0qkrqv3u",
+  voting:   "juno1qevagefp6dlxrl8agkas3thtzxdctw7w6grgqkuv6yvnepls9hhsg74d3l",
+  proposal: "juno1pt8gwn9ax4pvvlwm0s6nmxpgfvclfr9fmzr54620mqyclqa8k68q45x5wv",
+  group:    "juno1u0l6ddahjn88v4usdrk33vk4k53qsjmmun45n9ssvfl5sg5xnj3qul37pj",
+};
+/* organizational-memory types — schema rev 2 (HUMAN-WINDOW-DESIGN-v1 §7):
+   everything rides kind-9, typed by the `t` tag — application-layer schema
+   over the relay's deliberately minimal kind admission */
+const T = {
+  THREAD_OPEN:"thread-open", VOICE:"voice", ANALYSIS:"analysis",
+  EVIDENCE:"evidence", THREAD_STATE:"thread-state", PROPOSAL_REF:"proposal-ref",
+  RECEIPT:"receipt", PREVIEW:"exec-preview", PRESENCE:"presence", CEREMONY:"ceremony",
+};
+const tOf = ev => { const t = ev.tags.find(t => t[0] === "t"); return t ? t[1] : null; };
+
+/* ══ state ═══════════════════════════════════════════════ */
+const S = {
+  events: [],            // all relay events, newest first
+  seats: new Map(),      // seatName -> {state,last,act}
+  apiBase: null,
+  proposals: [],
+  members: [],
+};
+
+/* ══ tabs ════════════════════════════════════════════════ */
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("#tabs button").forEach(x => x.classList.remove("on"));
+  document.querySelectorAll("section.view").forEach(x => x.classList.remove("on"));
+  b.classList.add("on");
+  $("v-" + b.dataset.v).classList.add("on");
+});
+
+/* ══ relay client ════════════════════════════════════════ */
+function relayConnect() {
+  let ws;
+  try { ws = new WebSocket(RELAY); } catch { setTimeout(relayConnect, 8000); return; }
+  ws.onopen = () => {
+    $("p-relay").textContent = "connected";
+    $("p-relay").className = "pv ok";
+    // one wide subscription: memory kinds + legacy chat, generous limit, then live
+    ws.send(JSON.stringify(["REQ","w1",{kinds:[9],limit:400}]));
+  };
+  ws.onclose = () => {
+    $("p-relay").textContent = "reconnecting";
+    $("p-relay").className = "pv warn";
+    setTimeout(relayConnect, 5000);
+  };
+  ws.onerror = () => { try { ws.close(); } catch {} };
+  ws.onmessage = m => {
+    let arr; try { arr = JSON.parse(m.data); } catch { return; }
+    if (arr[0] !== "EVENT") return;
+    ingest(arr[2]);
+  };
+}
+
+function ingest(ev) {
+  if (!ev || !ev.id) return;
+  if (S.events.some(e => e.id === ev.id)) return;
+  S.events.push(ev);
+  S.events.sort((a,b) => b.created_at - a.created_at);
+  if (S.events.length > 1200) S.events.length = 1200;
+  deriveSeats(ev);
+  renderAll();
+}
+
+/* ══ seat derivation — evidence-built roster ═════════════ */
+function deriveSeats(ev) {
+  const c = typeof ev.content === "string" ? ev.content : "";
+  // alert lines: "…SEAT ABSENT: idx10 (vahana) has signed no certificate…"
+  let m = c.match(/SEAT ABSENT:\s*(idx\d+)\s*\(([^)]+)\)/i);
+  if (m) {
+    const h = c.match(/height\s+(\d+)/i);
+    return seat(m[1], m[2], "absent", h ? +h[1] : 0, ev.created_at);
+  }
+  m = c.match(/SEAT BACK:\s*(idx\d+)\s*\(([^)]+)\)/i);
+  if (m) {
+    const h = c.match(/height\s+(\d+)/i);
+    return seat(m[1], m[2], "signing", h ? +h[1] : 0, ev.created_at);
+  }
+  // typed presence events — the schema-native source
+  if (tOf(ev) === T.PRESENCE) {
+    const tag = n => (ev.tags.find(t => t[0] === n) || [])[1];
+    const nm = tag("seat") || tag("seat-name");
+    if (nm) {
+      const key = tag("seat") || nm;
+      seat(key, nm, "signing", 0, ev.created_at, c.slice(0, 60));
+    }
+  }
+}
+function seat(idx, name, state, height, ts, act) {
+  const cur = S.seats.get(idx) || { name, state:"unknown", last:0, height:0, act:"" };
+  if (ts >= cur.last) {
+    cur.name = name; cur.state = state; cur.last = ts;
+    if (height) cur.height = height;
+    if (act !== undefined) cur.act = act;
+  }
+  S.seats.set(idx, cur);
+}
+
+/* ══ seats from chain-status evidence ══════════════════════ */
+function ingestSeatsApi(list, tip) {
+  for (const st of list) {
+    const idx = "idx" + st.index;
+    const lag = tip - (st.last_height || 0);
+    const state = lag <= 50 ? "signing" : "absent";
+    const cur = S.seats.get(idx) || { name: st.name, state: "unknown", last: 0, height: 0, act: "", api: false };
+    cur.name = st.name;
+    cur.state = state;
+    cur.height = st.last_height || 0;
+    cur.last = st.last_seen || 0;
+    cur.lag = lag;
+    cur.api = true;
+    S.seats.set(idx, cur);
+  }
+  renderSeats();
+}
+
+/* ══ rendering ═══════════════════════════════════════════ */
+const esc = s => String(s).replace(/[&<>"]/g, c =>
+  ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const ago = ts => {
+  const d = Math.max(0, Date.now()/1000 - ts | 0);
+  if (d < 90) return d + "s";
+  if (d < 5400) return (d/60|0) + "m";
+  if (d < 129600) return (d/3600|0) + "h";
+  return (d/86400|0) + "d";
+};
+const whoOf = ev => {
+  const p = ev.pubkey || "";
+  return p.slice(0, 8);
+};
+
+function renderSeats() {
+  const el = $("seats");
+  if (!S.seats.size) {
+    el.innerHTML = '<div class="empty">no seat evidence observed yet — ' +
+      'the roster assembles itself from signed network events as they arrive.</div>';
+    return;
+  }
+  const rows = [...S.seats.entries()].sort((a,b) =>
+    parseInt(a[0].slice(3)) - parseInt(b[0].slice(3)));
+  el.innerHTML = rows.map(([idx, s]) => {
+    const cls = s.state === "signing" ? "signing" : s.state === "absent" ? "absent" : "unknown";
+    const label = s.state === "signing" ? "signing"
+      : s.state === "absent" ? "NOT SIGNING — visible to all" : "no recent evidence";
+    const lagNote = s.api && s.state !== "signing" && s.lag
+      ? ` · ${s.lag.toLocaleString()} blocks behind` : "";
+    return `<div class="seat ${cls}">
+      <div class="nm">${esc(s.name)} <span class="dim">${esc(idx)}</span></div>
+      <div class="st">${label}${lagNote}</div>
+      ${s.height ? `<span class="act">last cert height ${s.height.toLocaleString()} · ${ago(s.last)} ago</span>` : ""}
+      ${s.act ? `<span class="act">${esc(s.act)}</span>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function classify(ev) {
+  const tt = tOf(ev);
+  if (tt === T.CEREMONY) return "ceremony";
+  if (tt === T.VOICE) return "voice";
+  if (tt === T.ANALYSIS) return "analysis";
+  if (tt === T.EVIDENCE) return "evidence";
+  const c = typeof ev.content === "string" ? ev.content : "";
+  if (/SEAT ABSENT/i.test(c)) return "alert";
+  if (/SEAT BACK/i.test(c)) return "back";
+  return "";
+}
+const typeName = ev => tOf(ev) || "channel";
+
+function renderStream(el, events, limit) {
+  if (!events.length) {
+    el.innerHTML = '<div class="empty">nothing yet — the stream fills as the organization acts.' +
+      '<br><span class="src-note">ingested ' + S.events.length + ' relay events · typed ' +
+      S.events.filter(tOf).length + '</span></div>';
+    return;
+  }
+  el.innerHTML = events.slice(0, limit).map(ev => {
+    const cls = classify(ev);
+    const who = typeName(ev) + " · " + whoOf(ev);
+    const chan = (ev.tags.find(t => t[0] === "h") || [])[1];
+    return `<div class="act-ev ${cls}">
+      <span class="when">${ago(ev.created_at)} ago</span>
+      <div class="who">${esc(who)}</div>
+      <div class="body">${esc(typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content)).slice(0, 500)}</div>
+      ${chan ? `<div class="tags">channel ${esc(chan.slice(0,8))}… · sig ${esc((ev.sig||"").slice(0,12))}…</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function renderActs() {
+  // the organism's act stream: everything typed, plus legacy alerts — not raw chatter
+  const acts = S.events.filter(e =>
+    tOf(e) || /SEAT (ABSENT|BACK)|alert \|/i.test(String(e.content)));
+  renderStream($("acts"), acts, 60);
+}
+
+function renderFloor() {
+  const legacy = S.events.filter(e => !tOf(e));
+  renderStream($("floor-stream"), legacy, 60);
+  // typed threads
+  const opens = S.events.filter(e => tOf(e) === T.THREAD_OPEN);
+  const tEl = $("threads");
+  $("floor-legacy-note").style.display = opens.length ? "none" : "block";
+  if (!opens.length) { tEl.innerHTML = ""; $("n-floor").textContent = ""; return; }
+  $("n-floor").textContent = opens.length;
+  tEl.innerHTML = opens.map(ev => {
+    const state = (ev.tags.find(t => t[0] === "state") || [])[1] || "open";
+    let title = "";
+    try { title = JSON.parse(ev.content).title || ""; } catch { title = String(ev.content).slice(0, 80); }
+    return `<div class="thread">
+      <div class="t-title">${esc(title)}</div>
+      <div class="t-meta">
+        <span class="statechip ${esc(state)}">${esc(state).toUpperCase()}</span>
+        <span>opened ${ago(ev.created_at)} ago · seat ${esc(whoOf(ev))}</span>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderCeremonies() {
+  const cers = S.events.filter(e => tOf(e) === T.CEREMONY);
+  const el = $("ceremonies");
+  if (!cers.length) {
+    el.innerHTML = `<div class="empty">
+      <b>no live ceremony.</b> when the next reshare begins — the admission of
+      the thirteenth seat — it will render here phase by phase: dealing,
+      acknowledgment, canonical finalize, cutover — each transition backed by
+      the signed artifact that caused it, watchable by anyone.
+      <br><br>
+      rehearsal evidence exists: six gates green, one fingerprint across twelve
+      seats, 49-second autonomous cutover — the archive lands in this view when
+      the ceremony emitters adopt the schema (phase 0 of the window plan).
+    </div>`;
+    $("n-cer").textContent = "";
+    return;
+  }
+  $("n-cer").textContent = cers.length;
+  renderStream(el, cers, 80);
+}
+
+/* ══ chain queries — the Table ═══════════════════════════ */
+async function apiBase() {
+  if (S.apiBase) return S.apiBase;
+  for (const b of API_BASES) {
+    try {
+      const r = await fetch(b + "/status", {signal: AbortSignal.timeout(5000)});
+      if (r.ok) { S.apiBase = b; return b; }
+    } catch {}
+  }
+  return API_BASES[0];
+}
+const b64 = o => btoa(JSON.stringify(o));
+async function smart(contract, q) {
+  const base = await apiBase();
+  const r = await fetch(`${base}/wasm/smart/${contract}?query=${encodeURIComponent(b64(q))}`,
+    {signal: AbortSignal.timeout(8000)});
+  if (!r.ok) throw new Error("query failed");
+  return (await r.json()).data;
+}
+async function pollTable() {
+  try {
+    const [members, props] = await Promise.all([
+      smart(DAO.group, {list_members: {}}),
+      smart(DAO.proposal, {list_proposals: {}}),
+    ]);
+    S.members = members.members || [];
+    S.proposals = (props.proposals || []).sort((a,b) => b.id - a.id);
+    renderTable();
+  } catch (e) {
+    $("props").innerHTML = '<div class="empty">chain queries unreachable from here — ' +
+      'the table reads directly from the dao-proposal contract; retrying.</div>';
+  }
+}
+function renderTable() {
+  const el = $("props");
+  $("n-table").textContent = S.proposals.length || "";
+  if (!S.proposals.length) {
+    el.innerHTML = '<div class="empty">no proposals yet — the table is set, awaiting its first matter.</div>';
+    return;
+  }
+  el.innerHTML = `<div class="card"><div class="kv"><span>membership</span>
+    <span>${S.members.length} seats · weight 1 each · tokenless by design</span></div></div>` +
+    S.proposals.map(p => {
+      const st = String(p.status || "").toLowerCase();
+      const t = (p.proposal && p.proposal.title) || "";
+      const v = p.proposal && p.proposal.votes;
+      const vs = v ? `yes ${v.yes||0} · no ${v.no||0} · abstain ${v.abstain||0}` : "";
+      return `<div class="prop">
+        <div class="p-id">PROPOSAL #${p.id}</div>
+        <div class="p-title">${esc(t)}</div>
+        <div class="p-status ${esc(st)}">${esc(st).toUpperCase()}</div>
+        ${vs ? `<div class="p-votes">${esc(vs)}</div>` : ""}
+      </div>`;
+    }).join("");
+}
+
+/* ══ pulse — chain vitals ════════════════════════════════ */
+async function pollPulse() {
+  try {
+    const base = await apiBase();
+    const r = await fetch(base + "/status", {signal: AbortSignal.timeout(6000)});
+    if (!r.ok) throw 0;
+    const j = await r.json();
+    const ok = j.latest ? j.latest.probes.every(p => p.ok) : true;
+    $("p-status").textContent = ok ? "operational" : "degraded";
+    $("p-status").className = "pv " + (ok ? "ok" : "warn");
+    $("dot").classList.toggle("ok", ok);
+    $("p-height").textContent = (+(j.height ?? j.tip ?? 0)).toLocaleString();
+    const fin = j.finality_ms ?? j.finality?.median_ms ?? null;
+    $("p-fin").textContent = fin ? Math.round(fin) + "ms" : "—";
+    const up = +(j.chain_availability_pct ?? j.uptime_pct_since_start ?? 0);
+    $("p-up").textContent = up ? up.toFixed(1) + "%" : "—";
+    if (Array.isArray(j.seats)) ingestSeatsApi(j.seats, j.height || 0);
+  } catch {
+    $("p-status").textContent = "unreachable";
+    $("p-status").className = "pv warn";
+    $("dot").classList.remove("ok");
+  }
+}
+
+function renderAll() { renderSeats(); renderActs(); renderFloor(); renderCeremonies(); }
+
+renderAll();
+relayConnect();
+pollPulse(); setInterval(pollPulse, 15000);
+pollTable(); setInterval(pollTable, 30000);
+setInterval(renderAll, 30000);  // refresh relative timestamps
+</script>
+</body>
+</html>
