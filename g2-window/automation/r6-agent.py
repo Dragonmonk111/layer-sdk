@@ -414,6 +414,147 @@ def validate_finalize_signal(raw, expected_round):
     return sig
 
 
+# ── v4 triple-hybrid dealing transport ──────────────────────────────────
+#
+# GTK seals dealings internally with the v1 X25519-only envelope — sound
+# against classical adversaries, naked against harvest-now/decrypt-later.
+# Upgrading GTK itself is consensus-adjacent surgery; the correct
+# pre-mainnet composition is nested transport: the v1 ciphertext (exactly
+# as GTK produced it, deterministic under dealer.seed) travels INSIDE a
+# v4 triple-hybrid envelope sealed to the recipient's authenticated key
+# bundle. An attacker must defeat x25519 + mlkem768 + mceliece6688128f in
+# combination before the inner v1 layer is even reachable.
+#
+# Discipline notes:
+#  * wraps are generated ONCE and persisted next to the dealing files —
+#    v4 sealing is ephemeral-randomised, and relay artifacts are immutable
+#    write-once, so crash-resume must reuse the exact wrapped bytes.
+#  * recipient key bundles are self-signed by the seat's ed25519 identity;
+#    the binding check that matters is bundle-ed == the player key in the
+#    pinned spec. jc-share verifies the self-signature internally.
+#  * failure semantics are loud: a missing bundle or a non-v4 artifact is
+#    a hard error. There is no silent downgrade path; the escape hatch is
+#    the explicit allow_v1_transport config flag, visible in every log.
+
+def v4_seed_hex_path(wd, keys):
+    """Persist the operator seed as hex for jc-share @file references.
+
+    keys.json already holds this secret on the same disk; a 0600 copy in
+    the workdir adds no new exposure class and keeps seed material out of
+    argv/environment, matching the POSTHUMAN/CryptoQ hardening bar.
+    """
+    path = os.path.join(wd, ".v4-seedhex")
+    if not os.path.isfile(path):
+        atomic_write(path, strict_ed25519_seed(keys).hex().encode())
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+    return path
+
+
+def v4_bundle_publish(agent, relay):
+    """Generate (once) and publish this seat's signed key bundle."""
+    if agent.jc_share is None:
+        return
+    name = f"keybundle-{agent.me_short}.json"
+    local = os.path.join(agent.wd, "keybundle.json")
+    if not os.path.isfile(local):
+        seedref = "@" + v4_seed_hex_path(agent.wd, agent.keys)
+        sh([agent.jc_share, "key-bundle", "--seed", seedref,
+            "--out", local, "--operator", agent.me_short], "jc-share key-bundle")
+    try:
+        existing = relay.get(name)
+    except Exception:
+        existing = None
+    data = open(local, "rb").read()
+    if existing and existing == data:
+        return
+    try:
+        relay.put(name, data)
+        log("key bundle registered on the relay (v4 transport)")
+    except Exception as e:
+        raise RuntimeError(f"key bundle publication failed — the v4 dealing transport "
+                           f"requires every seat's bundle on the relay: {type(e).__name__}: {str(e)[:160]}")
+
+
+def v4_fetch_bundles(agent, relay, players):
+    """Download and identity-bind the key bundle for every player.
+
+    Returns {player_full_key: bundle_path}. Hard-fails if any player's
+    bundle is missing or binds the wrong ed25519 identity — never falls
+    back to a weaker envelope silently.
+    """
+    out = {}
+    bdir = os.path.join(agent.wd, "bundles")
+    os.makedirs(bdir, exist_ok=True)
+    missing = []
+    for player in players:
+        short = player[:8]
+        path = os.path.join(bdir, f"keybundle-{short}.json")
+        if not os.path.isfile(path):
+            try:
+                data = relay.get(f"keybundle-{short}.json")
+            except Exception:
+                data = None
+            if data:
+                atomic_write(path, data)
+        if not os.path.isfile(path):
+            missing.append(short)
+            continue
+        try:
+            bobj = json.loads(open(path, "r", encoding="utf-8").read())
+        except Exception as e:
+            raise RuntimeError(f"keybundle-{short}.json is not valid JSON: {e}")
+        bed = str(bobj.get("ed25519_pub_hex", "")).lower()
+        if bed != player.lower():
+            raise RuntimeError(
+                f"keybundle-{short}.json binds ed25519 {bed[:16]}… but the pinned spec "
+                f"player is {player[:16]}… — bundle substitution or roster drift; refusing to seal")
+        out[player] = path
+    if missing:
+        raise RuntimeError(
+            "missing key bundles for players: " + ",".join(sorted(missing)) +
+            " — every seat must publish keybundle-<seat>.json before dealings can be sealed. "
+            "No silent downgrade: fix the roster or explicitly run with allow_v1_transport.")
+    return out
+
+
+def v4_wrap_file(agent, bundle_path, in_path, out_path):
+    sh([agent.jc_share, "seal", "--bundle", bundle_path,
+        "--in", in_path, "--out", out_path], "jc-share seal v4")
+
+
+def v4_unwrap_bytes(agent, blob, what):
+    """Open a v4 transit envelope, returning the inner (v1) dealing bytes."""
+    seedref = "@" + v4_seed_hex_path(agent.wd, agent.keys)
+    tdir = tempfile.mkdtemp(prefix="v4unseal-", dir=agent.wd)
+    try:
+        inp = os.path.join(tdir, "in.json")
+        outp = os.path.join(tdir, "out.json")
+        atomic_write(inp, blob)
+        sh([agent.jc_share, "unseal", "--seed", seedref,
+            "--in", inp, "--out", outp], f"jc-share unseal ({what})")
+        return open(outp, "rb").read()
+    finally:
+        try:
+            for fn in os.listdir(tdir):
+                fp = os.path.join(tdir, fn)
+                if os.path.isfile(fp):
+                    os.unlink(fp)
+            os.rmdir(tdir)
+        except OSError:
+            pass
+
+
+def v4_envelope_scheme(blob):
+    try:
+        return str(json.loads(blob.decode()).get("scheme", ""))
+    except Exception:
+        return ""
+
+
+V4_SCHEME = "x25519-mlkem768-mceliece6688128f-xchacha20poly1305-v4"
+
+
 def sh(cmd, what):
     printable = " ".join(os.path.basename(c) if i == 0 else c for i, c in enumerate(cmd))
     log(f"  $ {printable}")
@@ -478,6 +619,18 @@ def preflight(args):
         got_gtk = sha256_file(gtk_path)
         if got_gtk != want_gtk:
             raise RuntimeError(f"generate-testnet-keys hash mismatch: got {got_gtk[:16]}…, require {want_gtk[:16]}…")
+    jc_share = opt(args, "jc_share", "jc-share")
+    jc_path = shutil.which(jc_share) if os.path.basename(jc_share) == jc_share else jc_share
+    v4_transport = not bool(opt(args, "allow_v1_transport", False))
+    if v4_transport:
+        if not jc_path or not os.path.isfile(jc_path):
+            raise RuntimeError(
+                "jc-share binary not found — required for the v4 triple-hybrid dealing "
+                "transport. Build tools/jc-share or set jc_share in the seat config. "
+                "The loud emergency escape hatch is allow_v1_transport=true, which "
+                "surrenders post-quantum protection of consensus shares in transit.")
+        if os.name == "posix" and not os.access(jc_path, os.X_OK):
+            raise RuntimeError(f"jc-share is not executable: {jc_path}")
     wd = os.path.abspath(opt(args, "workdir", "./r6-work"))
     os.makedirs(wd, exist_ok=True)
     probe = os.path.join(wd, ".write-probe")
@@ -490,7 +643,7 @@ def preflight(args):
     kem_pem = opt(args, "kem_pem")
     if kem_pem and os.name == "posix" and os.path.isfile(kem_pem) and (os.stat(kem_pem).st_mode & 0o077):
         raise RuntimeError(f"ML-KEM PEM is group/other-readable; chmod 600 before use: {kem_pem}")
-    return keys_path, keys, pub.lower(), gtk_path, wd
+    return keys_path, keys, pub.lower(), gtk_path, wd, (jc_path if v4_transport else None)
 
 
 def acquire_token(args, keys_path):
@@ -532,7 +685,7 @@ def acquire_token(args, keys_path):
 class Agent:
     def __init__(self, args):
         self.args = args
-        self.keys_path, self.keys, self.me, self.gtk, self.wd = preflight(args)
+        self.keys_path, self.keys, self.me, self.gtk, self.wd, self.jc_share = preflight(args)
         self.me_short = self.me[:8]
         self.checkpoint = Checkpoint(self.wd)
         self.last_heartbeat = 0.0
@@ -902,8 +1055,33 @@ class Agent:
         if missing_priv:
             raise RuntimeError("incomplete dealing after regeneration; missing " + ",".join(missing_priv))
         upload_names = [pub_name] + sorted(expected_priv)
+        # v4 transport: every per-player dealing crosses the relay nested
+        # inside a triple-hybrid envelope sealed to the recipient's bundle.
+        # Wraps are generated once and persisted as <name>.v4wrap next to
+        # the dealing files — sealing is ephemeral-randomised but relay
+        # artifacts are immutable write-once, so crash-resume MUST reuse
+        # the exact wrapped bytes. The public commitment stays unwrapped.
+        wrap_map = {}
+        if self.jc_share is not None:
+            bundles = v4_fetch_bundles(self, self.relay, players)
+            for fn in sorted(expected_priv):
+                # filename shape: dealing-priv-<dealer8>-for-<player8>.json
+                player_short = fn.rsplit("-for-", 1)[1][:8]
+                full = [pl for pl in players if pl[:8] == player_short]
+                if len(full) != 1:
+                    raise RuntimeError(f"cannot map {fn} to exactly one spec player")
+                src = os.path.join(deal_dir, fn)
+                wrapped = src + ".v4wrap"
+                if not os.path.isfile(wrapped):
+                    v4_wrap_file(self, bundles[full[0]], src, wrapped)
+                    if os.name == "posix":
+                        os.chmod(wrapped, 0o600)
+                wrap_map[fn] = wrapped
         for fn in upload_names:
-            self.relay.put(fn, open(os.path.join(deal_dir, fn), "rb").read())
+            if fn in wrap_map:
+                self.relay.put(fn, open(wrap_map[fn], "rb").read())
+            else:
+                self.relay.put(fn, open(os.path.join(deal_dir, fn), "rb").read())
         count_priv = len(expected_priv)
         self.checkpoint.update(dealing_pub_sha256=sha256_file(pub_file), dealing_priv_count=count_priv)
         log(f"dealings uploaded ({count_priv} player files + public commitment)")
@@ -955,6 +1133,15 @@ class Agent:
             got = self.wait_for(ready, f"{len(dealer_shorts)} sealed dealings or signal-ack")
             for n in got:
                 data = self.download_verified(n)
+                if self.jc_share is not None:
+                    scheme = v4_envelope_scheme(data)
+                    if scheme != V4_SCHEME:
+                        raise RuntimeError(
+                            f"{n} carries scheme {scheme or '<unparseable>'}, expected the v4 "
+                            "triple-hybrid transit envelope — the dealer is running pre-v4 "
+                            "tooling or the artifact is not a sealed dealing. No silent "
+                            "downgrade: the fleet upgrades together or the round does not run.")
+                    data = v4_unwrap_bytes(self, data, n)
                 atomic_write(os.path.join(priv_dir, n), data)
             log(f"{len(got)} sealed dealings collected")
         # GTK consumes the whole private-dealing directory. Remove local copies
@@ -1445,6 +1632,7 @@ class Agent:
         self.heartbeat(self.relay, force=True)
         log(f"my identity: {self.me_short}…  workdir: {self.wd}")
         self.register_share_request()
+        v4_bundle_publish(self, self.relay)
         info_path, info = self.get_spec()
         dealers, players = info["dealers"], info["players"]
         am_dealer = self.me in dealers
