@@ -259,12 +259,19 @@ const S = {
 };
 
 /* ══ tabs ════════════════════════════════════════════════ */
-document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
+function selectView(name, push) {
+  const b = document.querySelector(`#tabs button[data-v="${name}"]`);
+  if (!b) return;
   document.querySelectorAll("#tabs button").forEach(x => x.classList.remove("on"));
   document.querySelectorAll("section.view").forEach(x => x.classList.remove("on"));
   b.classList.add("on");
   $("v-" + b.dataset.v).classList.add("on");
-});
+  if (push !== false) history.replaceState(null, "", "#" + name);
+}
+document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => selectView(b.dataset.v));
+// deep-linkable views — operators share links to specific surfaces
+const initial = location.hash.replace("#", "");
+if (initial) selectView(initial, false);
 
 /* ══ relay client ════════════════════════════════════════ */
 function relayConnect() {
@@ -403,6 +410,22 @@ function classify(ev) {
 }
 const typeName = ev => tOf(ev) || "channel";
 
+function renderBody(ev) {
+  const c = typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content);
+  const tt = tOf(ev);
+  if (!tt) return c;
+  try {
+    const j = JSON.parse(c);
+    if (tt === T.CEREMONY) return `${j.ceremony} · ${j.phase}${j.detail ? " — " + j.detail : ""}`;
+    if (tt === T.EVIDENCE) return `evidence: ${j.artifact} · sha256 ${String(j.sha256||"").slice(0,16)}…`;
+    if (tt === T.RECEIPT) return `${j.ok ? "✓" : "✗"} ${j.step}${j.detail ? " — " + j.detail : ""}`;
+    if (tt === T.THREAD_OPEN) return j.title || c;
+    if (tt === T.THREAD_STATE) return `thread → ${j.state}${j.note ? ": " + j.note : ""}`;
+    if (tt === T.PREVIEW) return `execution preview — plan ${String(j.plan||"").slice(0,16)}…`;
+  } catch { return c; }
+  return c;
+}
+
 function renderStream(el, events, limit) {
   if (!events.length) {
     el.innerHTML = '<div class="empty">nothing yet — the stream fills as the organization acts.' +
@@ -417,7 +440,7 @@ function renderStream(el, events, limit) {
     return `<div class="act-ev ${cls}">
       <span class="when">${ago(ev.created_at)} ago</span>
       <div class="who">${esc(who)}</div>
-      <div class="body">${esc(typeof ev.content === "string" ? ev.content : JSON.stringify(ev.content)).slice(0, 500)}</div>
+      <div class="body">${esc(renderBody(ev)).slice(0, 500)}</div>
       ${chan ? `<div class="tags">channel ${esc(chan.slice(0,8))}… · sig ${esc((ev.sig||"").slice(0,12))}…</div>` : ""}
     </div>`;
   }).join("");
