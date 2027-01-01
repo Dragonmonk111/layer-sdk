@@ -14,6 +14,7 @@ echo "workspace: $WORK"
 echo "== [1] minimal cohort + genesis + round-1 spec =="
 for i in 1 2 3 4; do
   "$GTKX" keygen-share --output-dir "$WORK/seats/seat$i" --name "seat$i" --p2p "10.0.0.$i:7001" >/dev/null
+  chmod 600 "$WORK/seats/seat$i/keys.json"
 done
 mkdir -p "$WORK/genesis-reqs"
 for i in 1 2 3 4; do cp "$WORK/seats/seat$i/share-request.json" "$WORK/genesis-reqs/seat$i.json"; done

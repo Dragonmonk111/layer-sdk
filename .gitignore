@@ -102,3 +102,12 @@ g2-window/r3/logs/
 
 # r5 ceremony workspace — logs contain revealed shares (round secrets)
 g2-window/ceremony-r5/
+
+# R6 automation local operator material. Scripts/templates/docs are trackable,
+# but bearer tokens (even sealed token blobs), live request/key-publication
+# workspaces, and Python cache output must never be committed wholesale.
+g2-window/automation/__pycache__/
+g2-window/automation/*token*
+g2-window/automation/dkg-seal-kit.tar.gz
+g2-window/automation/kempubs-live/
+g2-window/automation/share-requests-live/

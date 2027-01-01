@@ -17,6 +17,15 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+# Resolve a WORKING python — on Windows the bare `python3` name can be the
+# Microsoft Store alias stub (prints "Python was not found", exits 49)
+# while the real interpreter is `python`. Probe functionally, not by name.
+PY=""
+for cand in python3 python py; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c 'import sys' >/dev/null 2>&1; then PY="$cand"; break; fi
+done
+[ -n "$PY" ] || { echo "FATAL: no working python interpreter found" >&2; exit 2; }
+
 N_OLD=11
 N_NEW=12
 DEALERS=8
@@ -43,7 +52,9 @@ else
     # Windows CreateProcess cannot exec shell-script shims; .cmd IS executable.
     GTKX="$WORK/fake-gtk-shim.cmd"
     WINFAKE="$(cygpath -w "$(pwd)/r6-fake-gtk.py" 2>/dev/null || echo "$(pwd)/r6-fake-gtk.py")"
-    printf '@echo off\r\npython "%s" %%*\r\n' "$WINFAKE" > "$GTKX"
+    WINPY="$(cygpath -w "$(command -v python)" 2>/dev/null || echo python)"
+    printf '@echo off\r\n"%s" "%s" %%*\r\n' "$WINPY" "$WINFAKE" > "$GTKX"
+
     ;;
   *)
     GTKX="$WORK/fake-gtk-shim"
@@ -68,7 +79,7 @@ for i in $(seq 1 $N_OLD); do
   cp "$WORK/seats/seat$i/share-request.json" "$WORK/genesis-reqs/seat$i.json"
 done
 "$GTKX" assemble-genesis --input-dir "$WORK/genesis-reqs" --output-dir "$WORK/genesis-out" --chain-id rehearsal-r6 >/dev/null
-python3 - "$WORK" "$GTKX" <<'PYEOF'
+"$PY" - "$WORK" "$GTKX" <<'PYEOF'
 import json, os, subprocess, sys
 work, gtk = sys.argv[1], sys.argv[2]
 shares = []
@@ -108,7 +119,7 @@ SPEC_SHA=$(sha256sum "$WORK/coord/dkg-info-r1.json" | awk '{print $1}')
 echo "  spec sha256: $SPEC_SHA"
 
 echo "== [4/8] relay tokens + r6 relay =="
-python3 - "$WORK" <<'PYEOF'
+"$PY" - "$WORK" <<'PYEOF'
 import json, os, sys
 work = sys.argv[1]
 lines = ["coord-rehearsal-token # seat=ops;role=coordinator"]
@@ -126,7 +137,7 @@ with open(os.path.join(work, "coord-token"), "w") as f:
     f.write("coord-rehearsal-token\n")
 os.chmod(os.path.join(work, "coord-token"), 0o600)
 PYEOF
-python3 r6-relay-server.py --dir "$WORK/relay-data" --bind 127.0.0.1 --port "$RELAY_PORT" \
+"$PY" r6-relay-server.py --dir "$WORK/relay-data" --bind 127.0.0.1 --port "$RELAY_PORT" \
   --token-file "$WORK/relay-tokens" --access-log "$WORK/relay-audit.jsonl" >"$WORK/relay.log" 2>&1 &
 RELAY_PID=$!
 sleep 1
@@ -138,7 +149,7 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== [5/8] coordinator + 12 r6 agents =="
-python3 r6-orchestrate.py \
+"$PY" r6-orchestrate.py \
   --relay "http://127.0.0.1:$RELAY_PORT" --allow-insecure-http \
   --token-file "$WORK/coord-token" \
   --spec-path "$WORK/coord/dkg-info-r1.json" --spec-name dkg-info-r1.json \
@@ -150,7 +161,7 @@ ORCH_PID=$!
 
 PIDS=""
 for i in $(seq 1 $N_NEW); do
-  python3 r6-agent.py --relay "http://127.0.0.1:$RELAY_PORT" --allow-insecure-http \
+  "$PY" r6-agent.py --relay "http://127.0.0.1:$RELAY_PORT" --allow-insecure-http \
     --token-file "$WORK/seats/seat$i/relay-token" \
     --keys "$WORK/seats/seat$i/keys.json" --gtk "$GTKX" \
     --workdir "$WORK/seats/seat$i/dkg-work" \
@@ -171,7 +182,7 @@ if [ "${REHEARSE_RESTART:-0}" = "1" ]; then
   sleep 2
   PIDS=""
   for i in $(seq 1 $N_NEW); do
-    python3 r6-agent.py --relay "http://127.0.0.1:$RELAY_PORT" --allow-insecure-http \
+    "$PY" r6-agent.py --relay "http://127.0.0.1:$RELAY_PORT" --allow-insecure-http \
       --token-file "$WORK/seats/seat$i/relay-token" \
       --keys "$WORK/seats/seat$i/keys.json" --gtk "$GTKX" \
       --workdir "$WORK/seats/seat$i/dkg-work" \
@@ -193,7 +204,7 @@ if [ "$(find "$WORK/relay-data" -maxdepth 1 -name 'finalized-*.json' | wc -l)" -
   for i in $(seq 1 $N_NEW); do echo "--- seat$i"; tail -10 "$WORK/seats/seat$i/agent.log" >&2 || true; done
   exit 1
 fi
-python3 r6-orchestrate.py \
+"$PY" r6-orchestrate.py \
   --relay "http://127.0.0.1:$RELAY_PORT" --allow-insecure-http \
   --token-file "$WORK/coord-token" \
   --spec-path "$WORK/coord/dkg-info-r1.json" --spec-name dkg-info-r1.json \
@@ -205,7 +216,7 @@ sleep 8
 
 echo "== [7/8] relay ACL and immutability negative checks =="
 ACL_RC=0
-python3 - "$WORK" "$RELAY_PORT" <<'PYEOF' || ACL_RC=1
+"$PY" - "$WORK" "$RELAY_PORT" <<'PYEOF' || ACL_RC=1
 import json, os, sys, urllib.error, urllib.request
 work, port = sys.argv[1], sys.argv[2]
 base = f"http://127.0.0.1:{port}/files/"
@@ -236,7 +247,7 @@ fi
 
 echo "== [8/8] verification =="
 VERIFY_RC=0
-python3 - "$WORK" <<'PYEOF' || VERIFY_RC=1
+"$PY" - "$WORK" <<'PYEOF' || VERIFY_RC=1
 import hashlib, json, os, sys
 work = sys.argv[1]
 genesis_key = json.load(open(os.path.join(work, "coord/shared.json")))["threshold_public_key_hex"]
@@ -276,7 +287,7 @@ PYEOF
 
 echo "== [8b/8] window planner fixture validation (no live action) =="
 WINDOW_RC=0
-python3 - "$WORK" <<'PYEOF' || WINDOW_RC=1
+"$PY" - "$WORK" <<'PYEOF' || WINDOW_RC=1
 import hashlib, json, os, sys
 work = sys.argv[1]
 shared_path = os.path.join(work, "relay-data", "shared.json")
@@ -315,9 +326,9 @@ with open(os.path.join(work, "window-fixture.json"), "w") as f:
     json.dump({"fp": fp, "digest": digest}, f)
 PYEOF
 if [ "$WINDOW_RC" -eq 0 ]; then
-  FP=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["fp"])' "$WORK/window-fixture.json")
-  DIGEST=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$WORK/window-fixture.json")
-  python3 r6-window.py --shared "$WORK/relay-data/shared.json" \
+  FP=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["fp"])' "$WORK/window-fixture.json")
+  DIGEST=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["digest"])' "$WORK/window-fixture.json")
+  "$PY" r6-window.py --shared "$WORK/relay-data/shared.json" \
     --anchor-height 100 --anchor-digest "$DIGEST" \
     --census "$WORK/census-fixture" --expected-sharing-fp16 "$FP" \
     --state-sync-donors "127.0.0.1:9090,127.0.0.2:9090" --min-donors 2 \
