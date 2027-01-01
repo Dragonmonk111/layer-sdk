@@ -30,6 +30,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const SCHEME: &str = "x25519-xchacha20poly1305-v1";
 const SCHEME_V2: &str = "x25519-mlkem768-xchacha20poly1305-v2";
 const SCHEME_V3: &str = "x25519-mceliece6688128f-xchacha20poly1305-v3";
+const SCHEME_V4: &str = "x25519-mlkem768-mceliece6688128f-xchacha20poly1305-v4";
 const DOMAIN_SHARE: &[u8] = b"junoclaw-share-v1";
 const DOMAIN_DEALING: &[u8] = b"junoclaw-dealing-v1";
 const DOMAIN_KEM_SEED: &[u8] = b"junoclaw-kem-v1";
@@ -45,7 +46,7 @@ fn sha256_hex(b: &[u8]) -> String {
 
 // ---------------------------------------------------------------- seal ----
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct EncField {
     scheme: String,
     ephem_hex: String,
@@ -170,6 +171,31 @@ fn aead_key_v3(domain: &[u8], x_shared: &[u8; 32], mce_shared: &[u8]) -> [u8; 32
     aead_key_v2(domain, x_shared, mce_shared)
 }
 
+// v4: the triple hybrid — x25519 + mlkem768 + mceliece6688128f in one
+// combiner. Rationale (2027-01-01, Taj's challenge accepted): x25519
+// contributes zero against a quantum adversary, so x25519+mceliece is
+// only as strong as mceliece alone in the PQ regime. Two INDEPENDENT PQ
+// families (lattice + codes) give redundancy against cryptanalytic
+// surprise — SIDH-2022 is the proof a PQ family can collapse overnight.
+// mceliece dominates every cost, so the third component is nearly free.
+fn aead_key_v4(
+    domain: &[u8],
+    x_shared: &[u8; 32],
+    mlkem_shared: &[u8],
+    mce_shared: &[u8],
+) -> [u8; 32] {
+    let mut k = [0u8; 32];
+    k.copy_from_slice(
+        &sha2::Sha256::new()
+            .chain_update(domain)
+            .chain_update(x_shared)
+            .chain_update(mlkem_shared)
+            .chain_update(mce_shared)
+            .finalize(),
+    );
+    k
+}
+
 // v3 recipient keys: derived deterministically from the operator seed, same
 // doctrine as v2 — no new key material enters the ceremony inventory.
 // Determinism proven in mce-kat day-4 (identical fingerprints across
@@ -217,6 +243,60 @@ fn seal_inner(
     let recip = x25519_dalek::PublicKey::from(x25519_pub_from_ed_pub(&ed));
     let eph = x25519_dalek::StaticSecret::random_from_rng(OsRng);
     let shared = eph.diffie_hellman(&recip);
+
+    // v4 takes precedence when BOTH lattice and code-based recipient keys
+    // are given — the strongest envelope always wins. Then v3 over v2.
+    if let (Some(kem_hex), Some(mce_hex)) = (recipient_kem_hex, recipient_mce_hex) {
+        use ml_kem::kem::Encapsulate;
+        use ml_kem::EncodedSizeUser;
+        // lattice leg
+        let ek_bytes = hex::decode(kem_hex).expect("bad recipient kem pub hex");
+        let ek_arr: &ml_kem::Encoded<
+            ml_kem::kem::EncapsulationKey<ml_kem::MlKem768Params>,
+        > = ek_bytes
+            .as_slice()
+            .try_into()
+            .expect("bad recipient kem pub length");
+        let ek = ml_kem::kem::EncapsulationKey::<ml_kem::MlKem768Params>::from_bytes(ek_arr);
+        let (mlkem_ct, mlkem_ss) = ek
+            .encapsulate(&mut rand::rngs::OsRng)
+            .expect("mlkem encapsulate failed");
+        // code-based leg
+        let pk_bytes = hex::decode(mce_hex.trim()).expect("bad recipient mce pub hex");
+        let pk_box: Box<[u8; 1044992]> = pk_bytes
+            .into_boxed_slice()
+            .try_into()
+            .expect("recipient mce pubkey must be 1044992 bytes (mceliece6688128f)");
+        let pk = classic_mceliece_rust::PublicKey::from(pk_box);
+        let (mce_ct, mce_ss) =
+            classic_mceliece_rust::encapsulate_boxed(&pk, &mut rand::rngs::OsRng);
+
+        let key = aead_key_v4(
+            domain,
+            shared.as_bytes(),
+            mlkem_ss.as_slice(),
+            mce_ss.as_array(),
+        );
+        let cipher =
+            chacha20poly1305::XChaCha20Poly1305::new_from_slice(&key).expect("key length");
+        let mut nonce = [0u8; 24];
+        OsRng.fill_bytes(&mut nonce);
+        let ct = cipher
+            .encrypt(chacha20poly1305::XNonce::from_slice(&nonce), plaintext)
+            .expect("aead encrypt");
+        // kem_ct carries both ciphertexts concatenated: mlkem768 ct is
+        // fixed 1088 bytes, mceliece6688128f ct is fixed 208 bytes —
+        // unambiguous framing without separators.
+        let mut both_ct = mlkem_ct.as_slice().to_vec();
+        both_ct.extend_from_slice(mce_ct.as_array());
+        return EncField {
+            scheme: SCHEME_V4.to_string(),
+            ephem_hex: hex::encode(x25519_dalek::PublicKey::from(&eph).to_bytes()),
+            nonce_hex: hex::encode(nonce),
+            ct_hex: hex::encode(ct),
+            kem_ct_hex: Some(hex::encode(both_ct)),
+        };
+    }
 
     // v3 takes precedence when a McEliece recipient key is given — the
     // stronger envelope always wins over the lighter one.
@@ -291,7 +371,23 @@ fn unseal_with(domain: &[u8], enc: &EncField, my_seed: &[u8]) -> Option<Vec<u8>>
     let eph_bytes: [u8; 32] = hex::decode(&enc.ephem_hex).ok()?.try_into().ok()?;
     let shared = me.diffie_hellman(&x25519_dalek::PublicKey::from(eph_bytes));
 
-    let key = if enc.scheme == SCHEME_V3 {
+    let key = if enc.scheme == SCHEME_V4 {
+        use ml_kem::kem::Decapsulate;
+        let (dk, _ek) = kem_keys_from_seed(my_seed);
+        let (_pk, sk) = mce_keys_from_seed(my_seed);
+        let ct_bytes = hex::decode(enc.kem_ct_hex.as_deref()?).ok()?;
+        // framing: mlkem768 ct 1088 bytes || mceliece6688128f ct 208 bytes
+        if ct_bytes.len() != 1088 + 208 {
+            return None;
+        }
+        let kem_ct: ml_kem::Ciphertext<ml_kem::MlKem768> =
+            ct_bytes[..1088].try_into().ok()?;
+        let mlkem_ss = dk.decapsulate(&kem_ct).ok()?;
+        let mce_ct_arr: [u8; 208] = ct_bytes[1088..].try_into().ok()?;
+        let mce_ct = classic_mceliece_rust::Ciphertext::from(mce_ct_arr);
+        let mce_ss = classic_mceliece_rust::decapsulate_boxed(&mce_ct, &sk);
+        aead_key_v4(domain, shared.as_bytes(), mlkem_ss.as_slice(), mce_ss.as_array())
+    } else if enc.scheme == SCHEME_V3 {
         let (_pk, sk) = mce_keys_from_seed(my_seed);
         let ct_bytes = hex::decode(enc.kem_ct_hex.as_deref()?).ok()?;
         let ct_arr: [u8; 208] = ct_bytes.as_slice().try_into().ok()?;
@@ -320,7 +416,10 @@ fn unseal_with(domain: &[u8], enc: &EncField, my_seed: &[u8]) -> Option<Vec<u8>>
 
 fn unseal_bytes(enc: &EncField, my_seed: &[u8]) -> Vec<u8> {
     assert!(
-        enc.scheme == SCHEME || enc.scheme == SCHEME_V2 || enc.scheme == SCHEME_V3,
+        enc.scheme == SCHEME
+            || enc.scheme == SCHEME_V2
+            || enc.scheme == SCHEME_V3
+            || enc.scheme == SCHEME_V4,
         "unknown seal scheme"
     );
     unseal_with(DOMAIN_SHARE, enc, my_seed)
@@ -654,25 +753,24 @@ fn take(args: &[String], flag: &str) -> Option<String> {
 }
 
 fn usage() -> ! {
-    eprintln!(
-        "jc-share — sealed blob exchange\n\
-         serve      --dir <dir> --bind <addr> [--put-token T] [--access-log f]\n\
-         seal       --bundle <keybundle.json> --in <f> --out <f>  (preferred, authenticated)\n\
-         seal       --to <ed25519-pubhex> --in <f> --out <f> [--kem-to <hex>] [--mce-to <hex|@file>]\n\
-         unseal     --seed <hex|@file> --in <f> --out <f>\n\
-         key-bundle --seed <hex|@file> --out <f> [--operator name]  (signed distribution bundle)\n\
-         key-verify --in <keybundle.json>   (verify signature, print fingerprints)\n\
-         kem-keygen --seed <hex|@file>   (prints your ML-KEM-768 pubkey for the roster)\n\
-         mce-keygen --seed <hex|@file>   (prints raw McEliece pubkey - prefer key-bundle)\n\
-         ed-pub     --seed <hex|@file>   (prints your ed25519 pubkey)\n\
-         publish    --relay <url> --file <f> [--ttl-secs N] [--downloads N] [--put-token T]\n\
-         fetch      <url> --out <f> [--unseal --seed <hex|@file>]\n\
-         \n\
-         seal with --bundle produces the v3 McEliece hybrid envelope\n\
-         (strongest). seal with --kem-to produces the v2 ML-KEM hybrid.\n\
-         Raw key flags carry no authentication - a substituted key means\n\
-         the attacker reads everything. Use key-bundle/key-verify."
-    );
+    eprintln!(r#"jc-share - sealed blob exchange
+serve      --dir <dir> --bind <addr> [--put-token T] [--access-log f]
+seal       --bundle <keybundle.json> --in <f> --out <f>  (preferred, authenticated)
+seal       --to <ed25519-pubhex> --in <f> --out <f> [--kem-to <hex>] [--mce-to <hex|@file>]
+unseal     --seed <hex|@file> --in <f> --out <f>
+key-bundle --seed <hex|@file> --out <f> [--operator name]  (signed distribution bundle)
+key-verify --in <keybundle.json>   (verify signature, print fingerprints)
+kem-keygen --seed <hex|@file>   (prints your ML-KEM-768 pubkey for the roster)
+mce-keygen --seed <hex|@file>   (prints raw McEliece pubkey - prefer key-bundle)
+ed-pub     --seed <hex|@file>   (prints your ed25519 pubkey)
+publish    --relay <url> --file <f> [--ttl-secs N] [--downloads N] [--put-token T]
+fetch      <url> --out <f> [--unseal --seed <hex|@file>]
+
+seal with --bundle produces the v4 triple-hybrid envelope
+(x25519+mlkem768+mceliece6688128f - two independent post-quantum
+families in one KDF). mce-only keys fall back to v3, kem-only to
+v2. Raw key flags carry no authentication - a substituted key means
+the attacker reads everything. Use key-bundle/key-verify."#);
     std::process::exit(2);
 }
 
@@ -1044,7 +1142,9 @@ mod tests {
     }
 
     #[test]
-    fn seal_with_bundle_keys_roundtrips_v3() {
+    fn seal_with_bundle_keys_roundtrips_v4() {
+        // operator bundles carry BOTH PQ public keys — strongest-wins means
+        // the bundle path now produces the v4 triple hybrid automatically.
         let seed = [26u8; 32];
         let b = bundle_create(&seed, "idx-test");
         let (_ed, _kem, _mce) = bundle_verify(&b).expect("verify");
@@ -1056,8 +1156,89 @@ mod tests {
             Some(&b.mceliece6688128f_pub_hex),
             pt,
         );
+        assert_eq!(enc.scheme, SCHEME_V4);
+        let back = unseal_bytes(&enc, &seed);
+        assert_eq!(back, pt);
+    }
+
+    #[test]
+    fn seal_v4_mce_only_still_yields_v3() {
+        // backwards-compat reachability: mce WITHOUT kem must still produce
+        // the v3 envelope, not v4 — old operator tooling that only knows
+        // v3 keeps working until the fleet upgrades.
+        let seed = [27u8; 32];
+        let b = bundle_create(&seed, "idx-test");
+        let pt = b"legacy v3 dealing";
+        let enc = seal_inner(
+            DOMAIN_SHARE,
+            &b.ed25519_pub_hex,
+            None,
+            Some(&b.mceliece6688128f_pub_hex),
+            pt,
+        );
         assert_eq!(enc.scheme, SCHEME_V3);
         let back = unseal_bytes(&enc, &seed);
         assert_eq!(back, pt);
+    }
+
+    #[test]
+    fn seal_v4_wrong_seed_fails() {
+        let seed = [28u8; 32];
+        let b = bundle_create(&seed, "idx-test");
+        let enc = seal_inner(
+            DOMAIN_SHARE,
+            &b.ed25519_pub_hex,
+            Some(&b.mlkem768_pub_hex),
+            Some(&b.mceliece6688128f_pub_hex),
+            b"triple-hybrid secret",
+        );
+        assert_eq!(enc.scheme, SCHEME_V4);
+        // wrong seed: all three legs (x25519 scalar, mlkem dk, mce sk) differ
+        assert!(std::panic::catch_unwind(|| unseal_bytes(&enc, &[29u8; 32])).is_err());
+    }
+
+    #[test]
+    fn seal_v4_tampered_ciphertext_fails() {
+        let seed = [30u8; 32];
+        let b = bundle_create(&seed, "idx-test");
+        let enc = seal_inner(
+            DOMAIN_SHARE,
+            &b.ed25519_pub_hex,
+            Some(&b.mlkem768_pub_hex),
+            Some(&b.mceliece6688128f_pub_hex),
+            b"triple-hybrid secret",
+        );
+        // corrupt one byte of the AEAD ciphertext — implicit rejection in
+        // both KEMs means even a valid-looking decapsulation cannot open it
+        let mut bad = enc.clone();
+        let mut ct = hex::decode(&bad.ct_hex).unwrap();
+        ct[0] ^= 1;
+        bad.ct_hex = hex::encode(ct);
+        assert!(std::panic::catch_unwind(|| unseal_bytes(&bad, &seed)).is_err());
+    }
+
+    #[test]
+    fn seal_v4_truncated_kem_ct_rejected() {
+        let seed = [31u8; 32];
+        let b = bundle_create(&seed, "idx-test");
+        let enc = seal_inner(
+            DOMAIN_SHARE,
+            &b.ed25519_pub_hex,
+            Some(&b.mlkem768_pub_hex),
+            Some(&b.mceliece6688128f_pub_hex),
+            b"triple-hybrid secret",
+        );
+        // the combined ct must be exactly 1088+208 bytes — truncation or
+        // extension must fail framing before any decapsulation happens
+        let full = hex::decode(enc.kem_ct_hex.as_deref().unwrap()).unwrap();
+        assert_eq!(full.len(), 1088 + 208);
+        let mut short = enc.clone();
+        short.kem_ct_hex = Some(hex::encode(&full[..full.len() - 1]));
+        assert!(std::panic::catch_unwind(|| unseal_bytes(&short, &seed)).is_err());
+        let mut long = enc;
+        let mut extended = full.clone();
+        extended.push(0);
+        long.kem_ct_hex = Some(hex::encode(extended));
+        assert!(std::panic::catch_unwind(|| unseal_bytes(&long, &seed)).is_err());
     }
 }
